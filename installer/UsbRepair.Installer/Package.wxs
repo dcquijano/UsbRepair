@@ -6,9 +6,11 @@
   - Per-machine 64-bit install under C:\Program Files\UsbRepair\
   - Self-contained single-file .NET 10 WinForms executable (no separate .NET runtime required)
   - Embedded high-compression CAB (produces one standalone .msi with no external files)
-  - Clean semver major upgrades via stable UpgradeCode; prevents accidental downgrades
+  - Strict one-time installation restriction per PC via permanent HKLM\SOFTWARE\UsbRepair\InstallConsumed marker
+    (blocks reinstallation even after uninstall; Modify and Repair are disabled via ARPNOMODIFY / ARPNOREPAIR)
+  - Dedicated Start Menu "Uninstall USB Repair Tool" shortcut plus Windows Installed Apps uninstall support
   - Branded WixUI_FeatureTree wizard with license/data-safety notice, custom install path,
-    Start Menu shortcut, and toggleable Desktop shortcut
+    Start Menu shortcuts, and toggleable Desktop shortcut
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
@@ -25,8 +27,8 @@
                         Comments="Installs USB Repair Tool (developed by Darius Q. Cumpio), a Windows Storage API utility for USB flash drives and external SSDs/HDDs with sector-by-sector imaging, Defender malware pre-scan, scoped unhide preview, repair, and high-friction formatting."
                         Manufacturer="Darius Q. Cumpio" />
 
-    <!-- Automatically replaces older installed versions and blocks downgrades -->
-    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed. Uninstall the newer version first if you need to downgrade." />
+    <!-- Prevent downgrades if a newer version is already present -->
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed. Uninstall the newer version first if you need to remove it." />
 
     <!-- Embed all payload files inside the .msi using high CAB compression -->
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
@@ -36,14 +38,36 @@
             Message="USB Repair Tool requires 64-bit Windows 10 or later." />
 
     <!--
-      Add/Remove Programs (Installed Apps) metadata and embedded icon.
-      Note: Icon Id ends in ".exe" to satisfy Windows Installer ICE50 when referenced by shortcuts targeting UsbRepair.exe.
+      Strict One-Time Installation Restriction:
+      Checks for the permanent machine-level registry marker written during the first installation.
+      - First install: Installed is false, PREVIOUSLY_INSTALLED is empty -> ALLOWED.
+      - Uninstall: Installed is true -> ALLOWED (removes app files/shortcuts while keeping the permanent marker).
+      - Any subsequent install attempt (even after uninstalling): Installed is false and PREVIOUSLY_INSTALLED is set -> BLOCKED.
+    -->
+    <Property Id="PREVIOUSLY_INSTALLED" Secure="yes">
+      <RegistrySearch Id="FindOneTimeInstallMarker"
+                      Root="HKLM"
+                      Key="SOFTWARE\UsbRepair"
+                      Name="InstallConsumed"
+                      Type="raw" />
+    </Property>
+
+    <Launch Condition="Installed OR NOT PREVIOUSLY_INSTALLED"
+            Message="USB Repair Tool has already been installed once on this computer. Reinstallation is not permitted under the one-time installation restriction." />
+
+    <!--
+      Add/Remove Programs (Installed Apps) metadata, embedded icon, and maintenance restrictions.
+      ARPNOMODIFY=1 and ARPNOREPAIR=1 disable Modify/Change and Repair in Installed Apps and Maintenance mode,
+      leaving only Uninstall / Remove available once installed.
+      Note: Icon Id ends in ".exe" to satisfy Windows Installer ICE50 when referenced by shortcuts targeting .exe files.
     -->
     <Icon Id="UsbRepairIcon.exe" SourceFile="$(var.AppIconPath)" />
     <Property Id="ARPPRODUCTICON" Value="UsbRepairIcon.exe" />
     <Property Id="ARPCONTACT" Value="Darius Q. Cumpio" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/dcquijano/UsbRepair" />
     <Property Id="ARPHELPLINK" Value="https://github.com/dcquijano/UsbRepair" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPNOREPAIR" Value="1" />
     <Property Id="ARPCOMMENTS"
               Value="Developed by Darius Q. Cumpio. Safe USB drive diagnostics, sector-by-sector rescue imaging, Defender malware pre-scan, scoped file unhide with preview, Windows Storage API repair, and high-friction formatting." />
     <SetProperty Id="ARPREADME" Value="[INSTALLFOLDER]README.md" After="CostFinalize" Sequence="execute" />
@@ -65,7 +89,7 @@
 
     <StandardDirectory Id="DesktopFolder" />
 
-    <!-- Core application files installed to C:\Program Files\UsbRepair\ -->
+    <!-- Core application files + permanent one-time installation marker -->
     <ComponentGroup Id="MainAppComponents" Directory="INSTALLFOLDER">
       <Component Id="UsbRepairExecutable" Guid="9C2F1E84-41D7-49E1-B653-8B3F09E2A711">
         <File Id="UsbRepairExe"
@@ -79,9 +103,24 @@
               Name="README.md"
               KeyPath="yes" />
       </Component>
+
+      <!-- Permanent marker kept across uninstall so the MSI cannot be reinstalled a second time on this PC -->
+      <Component Id="OneTimeInstallMarkerComponent"
+                 Guid="7A4C9E12-3D58-4F6B-91C4-8E2B6D0F3A91"
+                 Permanent="yes">
+        <RegistryKey Root="HKLM" Key="SOFTWARE\UsbRepair">
+          <RegistryValue Name="InstallConsumed"
+                         Type="integer"
+                         Value="1"
+                         KeyPath="yes" />
+          <RegistryValue Name="InstalledVersion"
+                         Type="string"
+                         Value="$(var.ProductVersion)" />
+        </RegistryKey>
+      </Component>
     </ComponentGroup>
 
-    <!-- Start Menu shortcut (uses HKCU RegistryValue as KeyPath per MSI ICE38) -->
+    <!-- Start Menu launch + uninstall shortcuts (uses HKCU RegistryValue as KeyPath per MSI ICE38) -->
     <ComponentGroup Id="StartMenuShortcutComponents" Directory="AppStartMenuFolder">
       <Component Id="StartMenuShortcutComponent" Guid="4B71A3C9-38F0-4E12-A2D7-2C71E5A9B832">
         <Shortcut Id="StartMenuShortcut"
@@ -89,6 +128,12 @@
                   Description="Diagnose, image, malware-scan, unhide, repair, and safely format USB drives"
                   Target="[INSTALLFOLDER]UsbRepair.exe"
                   WorkingDirectory="INSTALLFOLDER"
+                  Icon="UsbRepairIcon.exe" />
+        <Shortcut Id="UninstallShortcut"
+                  Name="Uninstall USB Repair Tool"
+                  Description="Uninstall USB Repair Tool from this computer"
+                  Target="[System64Folder]msiexec.exe"
+                  Arguments="/x [ProductCode]"
                   Icon="UsbRepairIcon.exe" />
         <RemoveFolder Id="RemoveStartMenuFolder" On="uninstall" />
         <RegistryValue Root="HKCU"
@@ -121,7 +166,7 @@
     <!-- Installable feature tree presented in the Custom Setup step -->
     <Feature Id="ProductFeature"
              Title="USB Repair Tool"
-             Description="Installs the standalone self-contained USB Repair Tool executable (UsbRepair.exe), documentation (README.md), and Start Menu shortcut. No separate .NET runtime download is required."
+             Description="Installs the standalone self-contained USB Repair Tool executable (UsbRepair.exe), documentation (README.md), Start Menu shortcut, and Uninstall shortcut. Restricted to a single one-time installation per computer."
              Level="1"
              ConfigurableDirectory="INSTALLFOLDER"
              AllowAbsent="no">

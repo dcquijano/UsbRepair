@@ -98,7 +98,10 @@ dotnet test UsbRepair.sln --filter "Category=Integration"
 
 ## Release Publish, MSI Installer & Code Signing
 
-The WiX v5 installer produces a standalone per-machine 64-bit MSI (`UsbRepair-1.0.0-win-x64.msi`) that installs `UsbRepair.exe` and `README.md` to `C:\Program Files\UsbRepair\`, adds a Start Menu shortcut, offers a toggleable **Desktop Shortcut** feature in Custom Setup, registers Add/Remove Programs metadata and icon, and supports clean major upgrades.
+The WiX v5 installer produces a standalone per-machine 64-bit MSI (`UsbRepair-1.0.0-win-x64.msi`) that:
+- Installs `UsbRepair.exe` and `README.md` to `C:\Program Files\UsbRepair\`.
+- Adds Start Menu shortcuts for **USB Repair Tool** and **Uninstall USB Repair Tool** (`msiexec.exe /x [ProductCode]`), plus a toggleable **Desktop Shortcut** feature in Custom Setup.
+- Enforces a **strict one-time installation restriction per PC**: writes a permanent machine marker (`HKLM\SOFTWARE\UsbRepair\InstallConsumed = 1`), disables Modify and Repair (`ARPNOMODIFY=1`, `ARPNOREPAIR=1`), and blocks any future reinstall even after uninstalling (while keeping Uninstall fully functional via Start Menu or Windows Settings → Apps → Installed Apps).
 
 ```powershell
 # Publish self-contained single-file UsbRepair.exe + build Windows MSI installer into publish\win-x64\

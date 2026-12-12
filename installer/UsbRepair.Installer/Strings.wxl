@@ -3,11 +3,11 @@
   <String Id="WelcomeDlgTitle"
           Value="{\WixUI_Font_Bigger}Welcome to the [ProductName] Setup Wizard" />
   <String Id="WelcomeDlgDescription"
-          Value="This wizard will install [ProductName] (developed by Darius Q. Cumpio) on your computer.&#xA;&#xA;[ProductName] provides safe USB drive diagnostics, sector-by-sector rescue imaging for failing media, Windows Defender malware pre-scanning, scoped file unhide with preview, Windows Storage API repair, and high-friction volume formatting — while blocking boot, system, and internal disks.&#xA;&#xA;Click Next to continue or Cancel to exit Setup." />
+          Value="This wizard will install [ProductName] (developed by Darius Q. Cumpio) on your computer.&#xA;&#xA;[ProductName] provides safe USB drive diagnostics, sector-by-sector rescue imaging, Defender malware pre-scanning, scoped file unhide with preview, Storage API repair, and high-friction formatting — while blocking boot, system, and internal disks.&#xA;&#xA;Notice: Installation is restricted to one time per computer. You may uninstall anytime via Start Menu or Windows Installed Apps.&#xA;&#xA;Click Next to continue or Cancel to exit Setup." />
   <String Id="LicenseAgreementDlgDescription"
-          Value="Please review the software license and data-safety notice carefully before installing." />
+          Value="Please review the software license, data-safety notice, and one-time installation terms carefully before installing." />
   <String Id="CustomizeDlgDescription"
           Value="Choose the installation folder and whether to create an optional Desktop shortcut." />
   <String Id="ExitDialogDescription"
-          Value="Click the Finish button to exit the Setup Wizard.&#xA;&#xA;Note: [ProductName] will prompt for Administrator elevation (UAC) when launched so it can safely access Windows Storage APIs and raw USB imaging handles." />
+          Value="Click the Finish button to exit the Setup Wizard.&#xA;&#xA;Note: [ProductName] prompts for Administrator elevation (UAC) when launched. To uninstall later, use Start Menu &gt; USB Repair Tool &gt; Uninstall USB Repair Tool or Windows Installed Apps." />
 </WixLocalization>
