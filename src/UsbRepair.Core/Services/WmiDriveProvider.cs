@@ -12,6 +12,7 @@ namespace UsbRepair.Core.Services;
 public sealed class WmiDriveProvider : IDriveProvider
 {
     public const string StorageNamespace = @"\\.\root\Microsoft\Windows\Storage";
+    public const string BitLockerNamespace = @"\\.\root\CIMV2\Security\MicrosoftVolumeEncryption";
 
     public Task<IReadOnlyList<UsbVolumeInfo>> EnumerateAllDiskVolumesAsync(CancellationToken ct = default)
     {
@@ -62,6 +63,8 @@ public sealed class WmiDriveProvider : IDriveProvider
 
         var scope = new ManagementScope(StorageNamespace);
         scope.Connect();
+
+        var bitLockerMap = QueryBitLockerStatusBestEffort(ct);
 
         using var diskSearcher = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT * FROM MSFT_Disk"));
         using var diskCollection = diskSearcher.Get();
@@ -167,6 +170,9 @@ public sealed class WmiDriveProvider : IDriveProvider
 
                 foreach (var vol in part.Volumes)
                 {
+                    var effectiveLetter = vol.DriveLetter ?? part.DriveLetter;
+                    var (isBlLocked, blStatus) = ResolveBitLockerInfo(bitLockerMap, vol.UniqueId, effectiveLetter);
+
                     results.Add(new UsbVolumeInfo
                     {
                         DiskNumber = diskNumber,
@@ -191,12 +197,14 @@ public sealed class WmiDriveProvider : IDriveProvider
                         IsSystemPartition = part.IsSystem,
                         VolumeGuid = string.IsNullOrWhiteSpace(vol.UniqueId) ? null : vol.UniqueId,
                         VolumeObjectId = string.IsNullOrWhiteSpace(vol.ObjectId) ? null : vol.ObjectId,
-                        DriveLetter = vol.DriveLetter ?? part.DriveLetter,
+                        DriveLetter = effectiveLetter,
                         FileSystem = string.IsNullOrWhiteSpace(vol.FileSystem) ? "RAW" : vol.FileSystem,
                         FileSystemLabel = vol.FileSystemLabel,
                         VolumeSizeBytes = vol.Size > 0 ? vol.Size : (part.Size > 0 ? part.Size : null),
                         VolumeFreeBytes = vol.SizeRemaining,
                         VolumeHealthStatus = vol.HealthStatus,
+                        IsBitLockerLocked = isBlLocked,
+                        BitLockerStatus = blStatus,
                     });
                 }
             }
@@ -403,6 +411,84 @@ public sealed class WmiDriveProvider : IDriveProvider
         2 => "Unhealthy",
         _ => $"Unknown ({code})",
     };
+
+    private static Dictionary<string, (bool IsLocked, string Status)> QueryBitLockerStatusBestEffort(CancellationToken ct)
+    {
+        var map = new Dictionary<string, (bool IsLocked, string Status)>(StringComparer.OrdinalIgnoreCase);
+
+        try
+        {
+            var blScope = new ManagementScope(BitLockerNamespace);
+            blScope.Connect();
+
+            using var searcher = new ManagementObjectSearcher(
+                blScope,
+                new ObjectQuery("SELECT DeviceID, DriveLetter, ProtectionStatus, LockStatus FROM Win32_EncryptableVolume"));
+            using var collection = searcher.Get();
+
+            foreach (var item in collection)
+            {
+                ct.ThrowIfCancellationRequested();
+                using var vol = item as ManagementObject;
+                if (vol is null)
+                {
+                    continue;
+                }
+
+                var deviceId = GetString(vol, "DeviceID");
+                var driveLetter = GetString(vol, "DriveLetter");
+                var lockStatus = GetUInt32(vol, "LockStatus");
+                var protectionStatus = GetUInt32(vol, "ProtectionStatus");
+
+                // LockStatus: 0 = Unlocked, 1 = Locked.
+                var isLocked = lockStatus == 1;
+                var statusText = isLocked
+                    ? "BitLocker Locked"
+                    : protectionStatus == 1
+                        ? "BitLocker Unlocked"
+                        : "Not Encrypted";
+
+                if (!string.IsNullOrWhiteSpace(deviceId))
+                {
+                    var normalizedId = deviceId.EndsWith('\\') ? deviceId : deviceId + "\\";
+                    map[normalizedId] = (isLocked, statusText);
+                }
+
+                if (!string.IsNullOrWhiteSpace(driveLetter))
+                {
+                    map[driveLetter.Trim().ToUpperInvariant()] = (isLocked, statusText);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is ManagementException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+        {
+            // BitLocker WMI provider may be unavailable on Windows Home or non-elevated runs.
+        }
+
+        return map;
+    }
+
+    private static (bool IsLocked, string Status) ResolveBitLockerInfo(
+        Dictionary<string, (bool IsLocked, string Status)> map,
+        string? volumeGuid,
+        char? driveLetter)
+    {
+        if (!string.IsNullOrWhiteSpace(volumeGuid))
+        {
+            var normalized = volumeGuid.EndsWith('\\') ? volumeGuid : volumeGuid + "\\";
+            if (map.TryGetValue(normalized, out var byGuid))
+            {
+                return byGuid;
+            }
+        }
+
+        if (driveLetter is { } ch && map.TryGetValue($"{char.ToUpperInvariant(ch)}:", out var byLetter))
+        {
+            return byLetter;
+        }
+
+        return (false, "Not Encrypted");
+    }
 
     private static string MapPartitionStyle(ushort code) => code switch
     {

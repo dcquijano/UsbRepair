@@ -38,14 +38,16 @@ public sealed record UnhideResult(
     int ModifiedCount,
     int SkippedCount,
     int FailedCount,
-    IReadOnlyList<string> Errors);
+    IReadOnlyList<string> Errors,
+    int DeletedShortcutsCount = 0);
 
 public sealed record DiskImageRequest(
     DriveIdentity Target,
     string DestinationImagePath,
     string? BadSectorLogPath = null,
     int ChunkSizeBytes = 1024 * 1024,
-    bool ImageWholeDisk = true);
+    bool ImageWholeDisk = true,
+    bool ResumeFromExisting = false);
 
 public sealed record DiskImageResult(
     bool Succeeded,
@@ -56,7 +58,21 @@ public sealed record DiskImageResult(
     IReadOnlyList<ulong> BadSectorOffsets,
     string ImagePath,
     string BadSectorLogPath,
-    string Summary);
+    string Summary,
+    bool ResumedFromCheckpoint = false,
+    bool VolumeLockedForImaging = false);
+
+public enum AuthenticodeStatus
+{
+    ValidSignature,
+    NotSigned,
+    InvalidOrUntrusted,
+}
+
+public sealed record AuthenticodeCheckResult(
+    AuthenticodeStatus Status,
+    string Summary,
+    string? SignerSubject = null);
 
 public sealed record AuditLogEntry(
     DateTimeOffset TimestampUtc,

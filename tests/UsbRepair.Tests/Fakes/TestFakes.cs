@@ -160,10 +160,12 @@ internal sealed class FakeStorageOperations : IStorageOperations
     public List<StorageRepairAction> RepairCalls { get; } = [];
     public List<(UsbVolumeInfo Volume, TargetFileSystem Fs, string Label, bool Quick)> FormatCalls { get; } = [];
     public List<(UsbVolumeInfo Volume, TargetFileSystem Fs, string Label, bool UseGpt)> WipeCalls { get; } = [];
+    public List<UsbVolumeInfo> ClearReadOnlyCalls { get; } = [];
 
     public Func<UsbVolumeInfo, StorageRepairAction, CancellationToken, Task<StorageRepairResult>>? RepairHandler { get; set; }
     public Func<UsbVolumeInfo, TargetFileSystem, string, bool, CancellationToken, Task<StorageOperationResult>>? FormatHandler { get; set; }
     public Func<UsbVolumeInfo, TargetFileSystem, string, bool, CancellationToken, Task<StorageOperationResult>>? WipeHandler { get; set; }
+    public Func<UsbVolumeInfo, CancellationToken, Task<StorageOperationResult>>? ClearReadOnlyHandler { get; set; }
 
     public Task<StorageRepairResult> RepairVolumeAsync(
         UsbVolumeInfo volume,
@@ -213,6 +215,20 @@ internal sealed class FakeStorageOperations : IStorageOperations
 
         return Task.FromResult(new StorageOperationResult(true, 0, "Wiped and formatted.", volume.VolumeGuid, volume.DriveLetter));
     }
+
+    public Task<StorageOperationResult> ClearDiskReadOnlyAsync(
+        UsbVolumeInfo volume,
+        IProgress<string> output,
+        CancellationToken ct)
+    {
+        ClearReadOnlyCalls.Add(volume);
+        if (ClearReadOnlyHandler is not null)
+        {
+            return ClearReadOnlyHandler(volume, ct);
+        }
+
+        return Task.FromResult(new StorageOperationResult(true, 0, "Read-Only cleared.", volume.VolumeGuid, volume.DriveLetter));
+    }
 }
 
 internal sealed class FakeMalwareScanner : IMalwareScanner
@@ -236,6 +252,7 @@ internal sealed class FakeUnhideService : IUnhideService
 {
     public int PreviewCallCount { get; private set; }
     public int ApplyCallCount { get; private set; }
+    public bool LastDeleteFlaggedShortcuts { get; private set; }
     public Action? OnPreview { get; set; }
     public Func<UsbVolumeInfo, UnhidePlan>? PlanFactory { get; set; }
 
@@ -266,12 +283,39 @@ internal sealed class FakeUnhideService : IUnhideService
             [Path.Combine(root, "Photos.lnk")]));
     }
 
-    public Task<UnhideResult> ApplyUnhideAsync(UnhidePlan plan, IProgress<string> output, CancellationToken ct)
+    public Task<UnhideResult> ApplyUnhideAsync(
+        UnhidePlan plan,
+        bool deleteFlaggedShortcuts,
+        IProgress<string> output,
+        CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         ApplyCallCount++;
-        return Task.FromResult(new UnhideResult(plan.ItemsToUnhide.Count, 0, 0, []));
+        LastDeleteFlaggedShortcuts = deleteFlaggedShortcuts;
+        var deleted = deleteFlaggedShortcuts ? plan.SuspiciousShortcuts.Count : 0;
+        return Task.FromResult(new UnhideResult(plan.ItemsToUnhide.Count, 0, 0, [], deleted));
     }
+}
+
+internal sealed class FakeDeviceEjector : IDeviceEjector
+{
+    public List<UsbVolumeInfo> EjectCalls { get; } = [];
+    public OperationResult ResultToReturn { get; set; } = OperationResult.Ok("Safely ejected.");
+
+    public Task<OperationResult> SafeEjectAsync(UsbVolumeInfo volume, IProgress<string> output, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        EjectCalls.Add(volume);
+        return Task.FromResult(ResultToReturn);
+    }
+}
+
+internal sealed class FakeAuthenticodeVerifier : IAuthenticodeVerifier
+{
+    public AuthenticodeCheckResult ResultToReturn { get; set; } =
+        new(AuthenticodeStatus.NotSigned, "Unsigned (fake).");
+
+    public AuthenticodeCheckResult VerifyFile(string filePath) => ResultToReturn;
 }
 
 internal sealed class FakeDiskImager : IDiskImager
@@ -316,17 +360,23 @@ internal sealed class FakeAuditLogger : IAuditLogger
 internal sealed class FakeMainView : IMainView
 {
     public IReadOnlyList<UsbVolumeInfo> Volumes { get; private set; } = [];
+    public IReadOnlyList<UsbVolumeInfo> DisplayedVolumes => Volumes;
     public UsbVolumeInfo? SelectedVolume { get; set; }
+    public string CurrentLogText => string.Join(Environment.NewLine, Logs);
     public bool LastBusyState { get; private set; }
     public string LastStatus { get; private set; } = string.Empty;
     public string AuditPath { get; private set; } = string.Empty;
+    public string? OpenedAuditLogPath { get; private set; }
     public List<string> Logs { get; } = [];
     public List<(string Kind, string Title, string Message)> Alerts { get; } = [];
 
     public string? SaveImagePathResponse { get; set; }
+    public bool ConfirmResumeImageResponse { get; set; }
+    public string? ExportReportPathResponse { get; set; }
     public bool ConfirmDeepScanResponse { get; set; }
     public bool ConfirmImageOfferResponse { get; set; }
     public bool ConfirmUnhideResponse { get; set; }
+    public bool DeleteFlaggedShortcutsResponse { get; set; }
     public FormatDialogResult? FormatDialogResponse { get; set; }
     public WipeDialogResult? WipeDialogResponse { get; set; }
     public bool ConfirmInstallUpdateResponse { get; set; }
@@ -354,9 +404,13 @@ internal sealed class FakeMainView : IMainView
     public void ClearLog() => Logs.Clear();
 
     public string? PromptSaveImagePath(UsbVolumeInfo volume) => SaveImagePathResponse;
+    public bool ConfirmResumeExistingImage(string imagePath) => ConfirmResumeImageResponse;
+    public string? PromptExportReportPath() => ExportReportPathResponse;
+    public void OpenAuditLogViewer(string auditLogPath) => OpenedAuditLogPath = auditLogPath;
     public bool ConfirmDeepBadSectorRecovery(UsbVolumeInfo volume) => ConfirmDeepScanResponse;
     public bool ConfirmImageBeforeRepairOffer(UsbVolumeInfo volume) => ConfirmImageOfferResponse;
-    public bool ConfirmUnhidePlan(UnhidePreparation preparation) => ConfirmUnhideResponse;
+    public UnhideConfirmResult ConfirmUnhidePlan(UnhidePreparation preparation) =>
+        new(ConfirmUnhideResponse, ConfirmUnhideResponse && DeleteFlaggedShortcutsResponse);
     public FormatDialogResult? PromptFormatConfirmation(UsbVolumeInfo volume) => FormatDialogResponse;
     public WipeDialogResult? PromptWipeConfirmation(UsbVolumeInfo volume) => WipeDialogResponse;
     public bool ConfirmInstallUpdate(Version currentVersion, AppUpdateInfo update, bool willUseMsi) => ConfirmInstallUpdateResponse;

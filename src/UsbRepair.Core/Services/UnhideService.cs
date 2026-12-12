@@ -230,16 +230,21 @@ public sealed class UnhideService : IUnhideService
 
     public Task<UnhideResult> ApplyUnhideAsync(
         UnhidePlan plan,
+        bool deleteFlaggedShortcuts,
         IProgress<string> output,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(output);
 
-        return Task.Run(() => ApplyUnhideCore(plan, output, ct), ct);
+        return Task.Run(() => ApplyUnhideCore(plan, deleteFlaggedShortcuts, output, ct), ct);
     }
 
-    private static UnhideResult ApplyUnhideCore(UnhidePlan plan, IProgress<string> output, CancellationToken ct)
+    private static UnhideResult ApplyUnhideCore(
+        UnhidePlan plan,
+        bool deleteFlaggedShortcuts,
+        IProgress<string> output,
+        CancellationToken ct)
     {
         var normalizedRoot = Path.GetFullPath(plan.VolumeRoot);
         if (!normalizedRoot.EndsWith(Path.DirectorySeparatorChar))
@@ -250,6 +255,7 @@ public sealed class UnhideService : IUnhideService
         var modified = 0;
         var skipped = 0;
         var failed = 0;
+        var deletedShortcuts = 0;
         var errors = new List<string>();
 
         foreach (var item in plan.ItemsToUnhide)
@@ -298,8 +304,58 @@ public sealed class UnhideService : IUnhideService
             }
         }
 
-        output.Report($"[Unhide] Completed: {modified} modified, {skipped} skipped, {failed} failed.");
-        return new UnhideResult(modified, skipped, failed, errors);
+        if (deleteFlaggedShortcuts && plan.SuspiciousShortcuts.Count > 0)
+        {
+            foreach (var shortcutPath in plan.SuspiciousShortcuts)
+            {
+                ct.ThrowIfCancellationRequested();
+
+                var fullShortcut = Path.GetFullPath(shortcutPath);
+                if (!fullShortcut.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase) ||
+                    !fullShortcut.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) ||
+                    IsInsideProtectedTopLevelDirectory(normalizedRoot, fullShortcut))
+                {
+                    skipped++;
+                    continue;
+                }
+
+                if (!File.Exists(fullShortcut))
+                {
+                    skipped++;
+                    continue;
+                }
+
+                try
+                {
+                    var attrs = File.GetAttributes(fullShortcut);
+                    if ((attrs & FileAttributes.Directory) != 0 || (attrs & FileAttributes.ReparsePoint) != 0)
+                    {
+                        skipped++;
+                        continue;
+                    }
+
+                    // Clear read-only/hidden/system flags before removing the malicious .lnk clone.
+                    if ((attrs & (FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System)) != 0)
+                    {
+                        File.SetAttributes(fullShortcut, FileAttributes.Normal);
+                    }
+
+                    File.Delete(fullShortcut);
+                    deletedShortcuts++;
+                    output.Report($"[Unhide] Deleted flagged shortcut-virus clone: {Path.GetFileName(fullShortcut)}");
+                }
+                catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+                {
+                    failed++;
+                    var msg = $"Failed to delete flagged shortcut '{Path.GetFileName(fullShortcut)}': {ex.Message}";
+                    errors.Add(msg);
+                    output.Report($"[Unhide] {msg}");
+                }
+            }
+        }
+
+        output.Report($"[Unhide] Completed: {modified} restored, {deletedShortcuts} flagged .lnk deleted, {skipped} skipped, {failed} failed.");
+        return new UnhideResult(modified, skipped, failed, errors, deletedShortcuts);
     }
 
     internal static FileAttributes ComputeProposedAttributes(FileAttributes current, bool isDirectory)

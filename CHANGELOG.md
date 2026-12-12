@@ -4,6 +4,34 @@ All notable changes to **USB Repair Tool** (developed by **Darius Q. Cumpio**) a
 
 The format follows [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-12
+
+### USB Repair Tool v1.2.0 — Auto-Detect, Safe Eject, Resumable Imaging & Audit Viewer
+
+Major reliability, security, and technician-workflow upgrade.
+
+#### Added
+- **Automatic USB Plug/Unplug Detection**: Handles Win32 `WM_DEVICECHANGE` (`DBT_DEVICEARRIVAL` / `DBT_DEVICEREMOVECOMPLETE`) with 600 ms debounce so the USB drive list refreshes automatically while idle.
+- **Volume-Locked Resumable Disk Imaging + Speed/ETA**: `RawDiskImager` acquires best-effort `FSCTL_LOCK_VOLUME` during reads, displays live `MB/s` throughput and ETA, writes `# LastCompletedOffset:` checkpoints, and lets you resume interrupted images cleanly.
+- **BitLocker Detection**: Queries `Win32_EncryptableVolume` (`root\CIMV2\Security\MicrosoftVolumeEncryption`) and surfaces a clear `SafetyGuard` message if a volume is BitLocker-locked before running scan/unhide.
+- **Clear Software Read-Only (`Clear Read-Only`)**: Calls `MSFT_Disk.SetAttributes(IsReadOnly: false)` and re-checks the disk to distinguish software write-protection from hardware write-locked/failing NAND flash.
+- **Safe Eject (`Safe Eject`)**: Flushes, locks (`FSCTL_LOCK_VOLUME`), dismounts (`FSCTL_DISMOUNT_VOLUME`), and ejects (`IOCTL_STORAGE_EJECT_MEDIA`) USB drives via Win32 IOCTLs with audit logging.
+- **Opt-In Deletion of Flagged Shortcut-Virus `.lnk` Clones**: `UnhidePreviewDialog` adds an opt-in checkbox to safely delete confirmed shadowing `.lnk` clones (logged to `audit.jsonl`) without risking double-clicks in Explorer.
+- **Authenticode Signature Verification (`WinVerifyTrust`) + CI Signing Hooks**: `GitHubAppUpdater` validates Authenticode signatures via `wintrust.dll` alongside `SHA256SUMS.txt` (rejecting tampered/untrusted signatures immediately), and `.github/workflows/release.yml` supports optional `SIGNING_PFX_BASE64` / `SIGNING_PFX_PASSWORD` secrets.
+- **Technician Tools & Visual Status**: Added **Export Report...** (`.txt` diagnostic report), a clickable **Audit Log Viewer** dialog (`AuditLogViewerDialog`) with instant search filtering, free-space capacity display, and subtle health/Read-Only/BitLocker/RAW row tints.
+- **MSI Finish Launch Option**: Added a **Launch USB Repair Tool** checkbox on the MSI Finish dialog (`WixShellExec`).
+- **Expanded Tests**: 71 unit tests plus expanded VHDX integration tests covering `ClearReadOnly`, dirty-volume repair (`fsutil dirty set`), and `WipeAndFormatDiskAsync`.
+
+#### Improved
+- **Off-Thread WMI Discovery**: Wrapped `WmiStorageOperations` scope connection and WMI object lookups in `Task.Run(..., ct)` so stalling USB controllers cannot block the UI thread.
+
+#### Downloads
+- **`UsbRepair-1.2.0-win-x64.msi`** — Windows 10/11 (64-bit) MSI installer.
+- **`UsbRepair.exe`** — Portable self-contained single-file 64-bit Windows executable.
+- **`SHA256SUMS.txt`** — SHA-256 checksums for verifying download integrity.
+
+**Developed by Darius Q. Cumpio**
+
 ## [1.1.0] - 2026-12-12
 
 ### USB Repair Tool v1.1.0 — Built-In Verified Auto-Updater

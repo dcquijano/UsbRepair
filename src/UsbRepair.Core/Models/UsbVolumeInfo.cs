@@ -39,6 +39,8 @@ public sealed record UsbVolumeInfo
     public ulong? VolumeSizeBytes { get; init; }
     public ulong? VolumeFreeBytes { get; init; }
     public string VolumeHealthStatus { get; init; } = "Unknown";
+    public bool IsBitLockerLocked { get; init; }
+    public string BitLockerStatus { get; init; } = "Unknown";
 
     public string? DriveSelector =>
         DriveLetter is { } letter ? $"{char.ToUpperInvariant(letter)}:" : null;

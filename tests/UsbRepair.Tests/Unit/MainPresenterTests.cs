@@ -15,6 +15,7 @@ public sealed class MainPresenterTests
     private readonly FakeMalwareScanner _malwareScanner = new();
     private readonly FakeUnhideService _unhideService = new();
     private readonly FakeDiskImager _diskImager = new();
+    private readonly FakeDeviceEjector _deviceEjector = new();
     private readonly FakeAuditLogger _auditLogger = new();
     private readonly FakeAppUpdater _appUpdater = new();
     private readonly FakeMainView _view = new();
@@ -29,7 +30,8 @@ public sealed class MainPresenterTests
             _unhideService,
             _diskImager,
             new SafetyGuard(new SafetyGuardOptions { SystemDriveSelector = "C:" }),
-            _auditLogger);
+            _auditLogger,
+            deviceEjector: _deviceEjector);
 
         return new MainPresenter(
             _view,
@@ -153,5 +155,26 @@ public sealed class MainPresenterTests
         Assert.Equal(1, _appUpdater.DownloadCallCount);
         Assert.Single(_appUpdater.LaunchedPlans);
         Assert.True(_view.ExitRequested);
+    }
+
+    [Fact]
+    public async Task OnClearReadOnlySafeEjectAndAutoRefresh_WorkCleanly()
+    {
+        var usb = TestVolumes.SafeUsbFlash();
+        _driveProvider.Volumes = [usb];
+        _view.SelectedVolume = usb;
+        using var presenter = CreatePresenter();
+
+        await presenter.OnClearReadOnlyClickedAsync();
+        Assert.Single(_storageOps.ClearReadOnlyCalls);
+
+        await presenter.OnSafeEjectClickedAsync();
+        Assert.Single(_deviceEjector.EjectCalls);
+
+        await presenter.OnDeviceTopologyChangedAsync();
+        Assert.Single(_view.Volumes);
+
+        presenter.OnOpenAuditLogClicked();
+        Assert.Equal(_auditLogger.LogFilePath, _view.OpenedAuditLogPath);
     }
 }

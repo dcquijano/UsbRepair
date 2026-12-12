@@ -9,6 +9,10 @@ namespace UsbRepair.App.Views;
 /// </summary>
 public sealed class UnhidePreviewDialog : Form
 {
+    private readonly CheckBox _deleteShortcutsCheckBox;
+
+    public bool DeleteFlaggedShortcuts => _deleteShortcutsCheckBox.Checked;
+
     public UnhidePreviewDialog(UnhidePreparation preparation)
     {
         ArgumentNullException.ThrowIfNull(preparation);
@@ -20,8 +24,8 @@ public sealed class UnhidePreviewDialog : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(760, 520);
-        MinimumSize = new Size(640, 420);
+        ClientSize = new Size(760, 560);
+        MinimumSize = new Size(640, 460);
         Font = new Font("Segoe UI", 9.5f);
 
         var layout = new TableLayoutPanel
@@ -29,7 +33,7 @@ public sealed class UnhidePreviewDialog : Form
             Dock = DockStyle.Fill,
             Padding = new Padding(14),
             ColumnCount = 1,
-            RowCount = 6,
+            RowCount = 7,
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -37,6 +41,7 @@ public sealed class UnhidePreviewDialog : Form
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         var introDescription = new Label
@@ -121,6 +126,18 @@ public sealed class UnhidePreviewDialog : Form
         listView.EndUpdate();
         layout.Controls.Add(listView, 0, 4);
 
+        _deleteShortcutsCheckBox = new CheckBox
+        {
+            Visible = plan.SuspiciousShortcuts.Count > 0,
+            Checked = false,
+            AutoSize = true,
+            ForeColor = Color.DarkRed,
+            Font = new Font(Font, FontStyle.Bold),
+            Text = $"Also safely delete {plan.SuspiciousShortcuts.Count} flagged shortcut-virus .lnk clone(s) (logged to audit.jsonl)",
+            Margin = new Padding(0, 8, 0, 2),
+        };
+        layout.Controls.Add(_deleteShortcutsCheckBox, 0, 5);
+
         var buttons = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -142,13 +159,18 @@ public sealed class UnhidePreviewDialog : Form
             Text = $"Apply Unhide ({plan.ItemsToUnhide.Count})",
             DialogResult = DialogResult.OK,
             Enabled = plan.HasChanges,
-            Width = 155,
+            Width = 165,
             Height = 32,
+        };
+
+        _deleteShortcutsCheckBox.CheckedChanged += (_, _) =>
+        {
+            applyButton.Enabled = plan.HasChanges || _deleteShortcutsCheckBox.Checked;
         };
 
         buttons.Controls.Add(cancelButton);
         buttons.Controls.Add(applyButton);
-        layout.Controls.Add(buttons, 0, 5);
+        layout.Controls.Add(buttons, 0, 6);
 
         Controls.Add(layout);
         AcceptButton = null;

@@ -69,12 +69,39 @@ jobs:
       - name: Run elevated VHDX integration tests
         run: dotnet test UsbRepair.sln -c Release --no-build --filter "Category=Integration"
 
-      - name: Publish self-contained binary and build MSI installer
+      - name: Publish self-contained binary and build MSI installer (with optional code signing)
         shell: pwsh
+        env:
+          SIGNING_PFX_BASE64: ${{ secrets.SIGNING_PFX_BASE64 }}
+          SIGNING_PFX_PASSWORD: ${{ secrets.SIGNING_PFX_PASSWORD }}
+          SIGNING_TIMESTAMP_URL: ${{ secrets.SIGNING_TIMESTAMP_URL }}
         run: |
-          .\scripts\publish-and-sign.ps1 `
-            -Configuration Release `
-            -Version "${{ steps.meta.outputs.version }}"
+          $pfxFile = ""
+          try {
+            $publishParams = @{
+              Configuration = "Release"
+              Version       = "${{ steps.meta.outputs.version }}"
+            }
+
+            if (-not [string]::IsNullOrWhiteSpace($env:SIGNING_PFX_BASE64)) {
+              $pfxFile = Join-Path $env:RUNNER_TEMP "release-signing.pfx"
+              [IO.File]::WriteAllBytes($pfxFile, [Convert]::FromBase64String($env:SIGNING_PFX_BASE64))
+              $publishParams.PfxPath = $pfxFile
+              if (-not [string]::IsNullOrWhiteSpace($env:SIGNING_PFX_PASSWORD)) {
+                $publishParams.PfxPassword = $env:SIGNING_PFX_PASSWORD
+              }
+              if (-not [string]::IsNullOrWhiteSpace($env:SIGNING_TIMESTAMP_URL)) {
+                $publishParams.TimestampUrl = $env:SIGNING_TIMESTAMP_URL
+              }
+            }
+
+            .\scripts\publish-and-sign.ps1 @publishParams
+          }
+          finally {
+            if ($pfxFile -and (Test-Path $pfxFile)) {
+              Remove-Item -Force $pfxFile -ErrorAction SilentlyContinue
+            }
+          }
 
       - name: Extract release notes and title from CHANGELOG.md
         id: notes

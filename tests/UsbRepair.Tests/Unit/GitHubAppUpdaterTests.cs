@@ -192,6 +192,44 @@ public sealed class GitHubAppUpdaterTests : IDisposable
         Assert.Contains(@"D:\Tools\UsbRepair.exe", scriptText, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task DownloadAndVerifyUpdateAsync_RejectsInvalidAuthenticodeSignature()
+    {
+        var payloadBytes = Encoding.UTF8.GetBytes("tampered-signature-payload");
+        var validHash = Convert.ToHexString(SHA256.HashData(payloadBytes)).ToLowerInvariant();
+        var sums = $"{validHash}  UsbRepair-1.2.0-win-x64.msi\n";
+
+        var update = new AppUpdateInfo(
+            new Version(1, 2, 0),
+            "v1.2.0",
+            "v1.2.0",
+            string.Empty,
+            string.Empty,
+            "https://github.com/dcquijano/UsbRepair/releases/download/v1.2.0/UsbRepair-1.2.0-win-x64.msi",
+            "UsbRepair-1.2.0-win-x64.msi",
+            null,
+            null,
+            "https://github.com/dcquijano/UsbRepair/releases/download/v1.2.0/SHA256SUMS.txt",
+            null);
+
+        using var http = new HttpClient(new StubHttpHandler(req =>
+            req.RequestUri!.AbsoluteUri.EndsWith("SHA256SUMS.txt", StringComparison.Ordinal)
+                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(sums) }
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payloadBytes) }));
+
+        var badSigVerifier = new FakeAuthenticodeVerifier
+        {
+            ResultToReturn = new AuthenticodeCheckResult(AuthenticodeStatus.InvalidOrUntrusted, "Signature tampered."),
+        };
+
+        using var updater = new GitHubAppUpdater(http, stagingRootDirectory: _tempDir, authenticodeVerifier: badSigVerifier);
+        var res = await updater.DownloadAndVerifyUpdateAsync(update, preferMsi: true, new SyncProgress<string>(), null);
+
+        Assert.False(res.Succeeded);
+        Assert.Contains("Authenticode verification rejected", res.Message, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(_tempDir, "v1.2.0", "UsbRepair-1.2.0-win-x64.msi")));
+    }
+
     public void Dispose()
     {
         try

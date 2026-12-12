@@ -33,11 +33,14 @@ public sealed class MainFormLayoutTests
 
                 AssertControlInsideForm(form, FindControlByText<Button>(form, "Check Updates")!, size);
                 AssertControlInsideForm(form, FindControlByText<Button>(form, "Refresh Drives")!, size);
+                AssertControlInsideForm(form, FindControlByText<Button>(form, "Export Report...")!, size);
                 AssertControlInsideForm(form, FindControlByText<Button>(form, "Clear Log")!, size);
                 AssertControlInsideForm(form, FindControlByText<Button>(form, "Cancel Operation")!, size);
+                AssertControlInsideForm(form, FindControlByText<Button>(form, "Clear Read-Only")!, size);
+                AssertControlInsideForm(form, FindControlByText<Button>(form, "Safe Eject")!, size);
                 AssertControlInsideForm(form, FindControlByText<Button>(form, "Wipe Disk...")!, size);
                 AssertControlInsideForm(form, FindControlByText<Label>(form, "Darius Q. Cumpio")!, size);
-                AssertControlInsideForm(form, FindControlByText<Label>(form, "Audit log:")!, size);
+                AssertControlInsideForm(form, FindControlByText<LinkLabel>(form, "Audit log:")!, size);
                 AssertControlInsideForm(form, descLabel, size);
             }
         });

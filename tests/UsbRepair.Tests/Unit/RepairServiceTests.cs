@@ -14,6 +14,7 @@ public sealed class RepairServiceTests
     private readonly FakeMalwareScanner _malwareScanner = new();
     private readonly FakeUnhideService _unhideService = new();
     private readonly FakeDiskImager _diskImager = new();
+    private readonly FakeDeviceEjector _deviceEjector = new();
     private readonly FakeAuditLogger _auditLogger = new();
     private readonly SyncProgress<string> _log = new();
 
@@ -25,7 +26,8 @@ public sealed class RepairServiceTests
         _unhideService,
         _diskImager,
         new SafetyGuard(new SafetyGuardOptions { SystemDriveSelector = "C:" }),
-        _auditLogger);
+        _auditLogger,
+        deviceEjector: _deviceEjector);
 
     [Fact]
     public async Task ListSafeUsbVolumesAsync_IncludesUsbSsdAndExcludesBootSystemSataVhdx()
@@ -193,5 +195,36 @@ public sealed class RepairServiceTests
         Assert.True(ok.Succeeded);
         Assert.Single(_storageOps.WipeCalls);
         Assert.Contains(_auditLogger.Entries, e => e.Action == "WipeDisk" && e.Outcome == "Succeeded");
+    }
+
+    [Fact]
+    public async Task ClearReadOnlyAndSafeEject_ReverifyAndRecordAuditEntries()
+    {
+        var readOnlyUsb = TestVolumes.SafeUsbFlash() with { IsReadOnly = true };
+        _driveProvider.Volumes = [readOnlyUsb];
+        var service = CreateService();
+
+        var roRes = await service.ClearReadOnlyAttributeAsync(readOnlyUsb.ToIdentity(), _log, CancellationToken.None);
+        Assert.True(roRes.Succeeded);
+        Assert.Single(_storageOps.ClearReadOnlyCalls);
+        Assert.Contains(_auditLogger.Entries, e => e.Action == "ClearReadOnly" && e.Outcome == "Succeeded");
+
+        var ejectRes = await service.SafeEjectAsync(readOnlyUsb.ToIdentity(), _log, CancellationToken.None);
+        Assert.True(ejectRes.Succeeded);
+        Assert.Single(_deviceEjector.EjectCalls);
+        Assert.Contains(_auditLogger.Entries, e => e.Action == "SafeEject" && e.Outcome == "Succeeded");
+    }
+
+    [Fact]
+    public async Task RepairVolumeAsync_BlocksBitLockerLockedVolumeWithClearMessage()
+    {
+        var locked = TestVolumes.SafeUsbFlash() with { IsBitLockerLocked = true, BitLockerStatus = "BitLocker Locked" };
+        _driveProvider.Volumes = [locked];
+
+        var res = await CreateService().RepairVolumeAsync(locked.ToIdentity(), RepairMode.ScanAndFix, _log, CancellationToken.None);
+
+        Assert.False(res.Succeeded);
+        Assert.Contains("BitLocker", res.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(_storageOps.RepairCalls);
     }
 }

@@ -38,65 +38,71 @@ public sealed class WmiStorageOperations : IStorageOperations
         var volumeGuid = InputValidator.ValidateVolumeGuid(volume.VolumeGuid);
         output.Report($"[Storage API] Invoking MSFT_Volume.Repair ({action}) on {volumeGuid}...");
 
-        var scope = CreateConnectedScope();
-        using var volumeObj = FindVolumeObject(scope, volumeGuid);
-        if (volumeObj is null)
+        var volumeObj = await Task.Run(() =>
         {
-            return new StorageRepairResult(
-                ReturnValue: 404,
-                RepairStatus: VolumeRepairStatus.Failed,
-                IsUnsupported: false,
-                Message: $"Could not locate MSFT_Volume for {volumeGuid}.");
-        }
-
-        using var inParams = volumeObj.GetMethodParameters("Repair");
-        switch (action)
+            var scope = CreateConnectedScope();
+            return FindVolumeObject(scope, volumeGuid);
+        }, ct).ConfigureAwait(false);
+        using (volumeObj)
         {
-            case StorageRepairAction.Scan:
-                inParams["Scan"] = true;
-                break;
-            case StorageRepairAction.SpotFix:
-                inParams["SpotFix"] = true;
-                break;
-            case StorageRepairAction.OfflineScanAndFix:
-                inParams["OfflineScanAndFix"] = true;
-                break;
-            default:
-                throw new ArgumentOutOfRangeException(nameof(action), action, "Unsupported repair action.");
-        }
-
-        try
-        {
-            using var outParams = await InvokeMethodAsync(volumeObj, "Repair", inParams, ct).ConfigureAwait(false);
-            var returnValue = GetUInt32(outParams, "ReturnValue");
-            var rawStatus = GetNullableUInt32(outParams, "Output");
-            var repairStatus = rawStatus is not null && Enum.IsDefined(typeof(VolumeRepairStatus), rawStatus.Value)
-                ? (VolumeRepairStatus)rawStatus.Value
-                : VolumeRepairStatus.Unknown;
-
-            var extended = ExtractExtendedStatus(outParams);
-
-            if (returnValue == 0)
+            if (volumeObj is null)
             {
-                var msg = $"MSFT_Volume.Repair ({action}) completed with status: {repairStatus}.";
-                output.Report($"[Storage API] {msg}");
-                return new StorageRepairResult(returnValue, repairStatus, IsUnsupported: false, msg);
+                return new StorageRepairResult(
+                    ReturnValue: 404,
+                    RepairStatus: VolumeRepairStatus.Failed,
+                    IsUnsupported: false,
+                    Message: $"Could not locate MSFT_Volume for {volumeGuid}.");
             }
 
-            var isUnsupported = UnsupportedReturnCodes.Contains(returnValue) ||
-                                (extended?.Contains("not supported", StringComparison.OrdinalIgnoreCase) ?? false);
+            using var inParams = volumeObj.GetMethodParameters("Repair");
+            switch (action)
+            {
+                case StorageRepairAction.Scan:
+                    inParams["Scan"] = true;
+                    break;
+                case StorageRepairAction.SpotFix:
+                    inParams["SpotFix"] = true;
+                    break;
+                case StorageRepairAction.OfflineScanAndFix:
+                    inParams["OfflineScanAndFix"] = true;
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(action), action, "Unsupported repair action.");
+            }
 
-            var failMsg = $"MSFT_Volume.Repair ({action}) returned code {returnValue}" +
-                          (string.IsNullOrWhiteSpace(extended) ? "." : $": {extended}");
-            output.Report($"[Storage API] {failMsg}");
+            try
+            {
+                using var outParams = await InvokeMethodAsync(volumeObj, "Repair", inParams, ct).ConfigureAwait(false);
+                var returnValue = GetUInt32(outParams, "ReturnValue");
+                var rawStatus = GetNullableUInt32(outParams, "Output");
+                var repairStatus = rawStatus is not null && Enum.IsDefined(typeof(VolumeRepairStatus), rawStatus.Value)
+                    ? (VolumeRepairStatus)rawStatus.Value
+                    : VolumeRepairStatus.Unknown;
 
-            return new StorageRepairResult(returnValue, repairStatus, isUnsupported, failMsg);
-        }
-        catch (ManagementException ex) when (IsNotSupportedException(ex))
-        {
-            var msg = $"MSFT_Volume.Repair ({action}) is not supported for this volume ({ex.Message}).";
-            output.Report($"[Storage API] {msg}");
-            return new StorageRepairResult(1, VolumeRepairStatus.Unknown, IsUnsupported: true, msg);
+                var extended = ExtractExtendedStatus(outParams);
+
+                if (returnValue == 0)
+                {
+                    var msg = $"MSFT_Volume.Repair ({action}) completed with status: {repairStatus}.";
+                    output.Report($"[Storage API] {msg}");
+                    return new StorageRepairResult(returnValue, repairStatus, IsUnsupported: false, msg);
+                }
+
+                var isUnsupported = UnsupportedReturnCodes.Contains(returnValue) ||
+                                    (extended?.Contains("not supported", StringComparison.OrdinalIgnoreCase) ?? false);
+
+                var failMsg = $"MSFT_Volume.Repair ({action}) returned code {returnValue}" +
+                              (string.IsNullOrWhiteSpace(extended) ? "." : $": {extended}");
+                output.Report($"[Storage API] {failMsg}");
+
+                return new StorageRepairResult(returnValue, repairStatus, isUnsupported, failMsg);
+            }
+            catch (ManagementException ex) when (IsNotSupportedException(ex))
+            {
+                var msg = $"MSFT_Volume.Repair ({action}) is not supported for this volume ({ex.Message}).";
+                output.Report($"[Storage API] {msg}");
+                return new StorageRepairResult(1, VolumeRepairStatus.Unknown, IsUnsupported: true, msg);
+            }
         }
     }
 
@@ -117,47 +123,53 @@ public sealed class WmiStorageOperations : IStorageOperations
 
         output.Report($"[Storage API] Formatting {volumeGuid} as {fsName} (Quick={quickFormat}, Label='{sanitizedLabel}')...");
 
-        var scope = CreateConnectedScope();
-        using var volumeObj = FindVolumeObject(scope, volumeGuid);
-        if (volumeObj is null)
+        var volumeObj = await Task.Run(() =>
         {
-            return new StorageOperationResult(false, 404, $"Could not locate MSFT_Volume for {volumeGuid}.");
-        }
-
-        using var inParams = volumeObj.GetMethodParameters("Format");
-        inParams["FileSystem"] = fsName;
-        if (!string.IsNullOrEmpty(sanitizedLabel))
+            var scope = CreateConnectedScope();
+            return FindVolumeObject(scope, volumeGuid);
+        }, ct).ConfigureAwait(false);
+        using (volumeObj)
         {
-            inParams["FileSystemLabel"] = sanitizedLabel;
+            if (volumeObj is null)
+            {
+                return new StorageOperationResult(false, 404, $"Could not locate MSFT_Volume for {volumeGuid}.");
+            }
+
+            using var inParams = volumeObj.GetMethodParameters("Format");
+            inParams["FileSystem"] = fsName;
+            if (!string.IsNullOrEmpty(sanitizedLabel))
+            {
+                inParams["FileSystemLabel"] = sanitizedLabel;
+            }
+
+            inParams["Full"] = !quickFormat;
+            inParams["Force"] = true;
+
+            using var outParams = await InvokeMethodAsync(volumeObj, "Format", inParams, ct).ConfigureAwait(false);
+            var returnValue = GetUInt32(outParams, "ReturnValue");
+            var extended = ExtractExtendedStatus(outParams);
+
+            if (returnValue != 0)
+            {
+                var failMsg = $"MSFT_Volume.Format failed with code {returnValue}" +
+                              (string.IsNullOrWhiteSpace(extended) ? "." : $": {extended}");
+                output.Report($"[Storage API] {failMsg}");
+                return new StorageOperationResult(false, returnValue, failMsg);
+            }
+
+            string? resultingGuid = volumeGuid;
+            char? resultingLetter = volume.DriveLetter;
+
+            if (outParams?["FormattedVolume"] is ManagementBaseObject formattedVol)
+            {
+                resultingGuid = formattedVol["UniqueId"]?.ToString()?.Trim() ?? resultingGuid;
+                resultingLetter = ParseDriveLetter(formattedVol["DriveLetter"]) ?? resultingLetter;
+            }
+
+            var okMsg = $"Volume formatted successfully as {fsName}.";
+            output.Report($"[Storage API] {okMsg}");
+            return new StorageOperationResult(true, 0, okMsg, resultingGuid, resultingLetter);
         }
-
-        inParams["Full"] = !quickFormat;
-        inParams["Force"] = true;
-
-        using var outParams = await InvokeMethodAsync(volumeObj, "Format", inParams, ct).ConfigureAwait(false);
-        var returnValue = GetUInt32(outParams, "ReturnValue");
-        var extended = ExtractExtendedStatus(outParams);
-
-        if (returnValue != 0)
-        {
-            var failMsg = $"MSFT_Volume.Format failed with code {returnValue}" +
-                          (string.IsNullOrWhiteSpace(extended) ? "." : $": {extended}");
-            output.Report($"[Storage API] {failMsg}");
-            return new StorageOperationResult(false, returnValue, failMsg);
-        }
-
-        string? resultingGuid = volumeGuid;
-        char? resultingLetter = volume.DriveLetter;
-
-        if (outParams?["FormattedVolume"] is ManagementBaseObject formattedVol)
-        {
-            resultingGuid = formattedVol["UniqueId"]?.ToString()?.Trim() ?? resultingGuid;
-            resultingLetter = ParseDriveLetter(formattedVol["DriveLetter"]) ?? resultingLetter;
-        }
-
-        var okMsg = $"Volume formatted successfully as {fsName}.";
-        output.Report($"[Storage API] {okMsg}");
-        return new StorageOperationResult(true, 0, okMsg, resultingGuid, resultingLetter);
     }
 
     public async Task<StorageOperationResult> ClearInitializeAndFormatDiskAsync(
@@ -173,119 +185,190 @@ public sealed class WmiStorageOperations : IStorageOperations
 
         var sanitizedLabel = InputValidator.ValidateVolumeLabel(volumeLabel, fileSystem);
         var fsName = fileSystem.ToStorageName();
-        var scope = CreateConnectedScope();
 
-        using var diskObj = FindDiskObject(scope, volume.DiskUniqueId, volume.DiskNumber);
-        if (diskObj is null)
+        var (scope, diskObj) = await Task.Run(() =>
         {
-            return new StorageOperationResult(
-                false,
-                404,
-                $"Could not locate MSFT_Disk for disk {volume.DiskNumber} (UniqueId={volume.DiskUniqueId}).");
-        }
+            var connectedScope = CreateConnectedScope();
+            var foundDisk = FindDiskObject(connectedScope, volume.DiskUniqueId, volume.DiskNumber);
+            return (connectedScope, foundDisk);
+        }, ct).ConfigureAwait(false);
 
-        // 1. Clear-Disk -Number N -RemoveData -RemoveOEM
-        output.Report($"[Storage API] Clearing disk {volume.DiskNumber} (MSFT_Disk.Clear RemoveData=true, RemoveOEM=true)...");
-        using (var clearParams = diskObj.GetMethodParameters("Clear"))
+        using (diskObj)
         {
-            clearParams["RemoveData"] = true;
-            clearParams["RemoveOEM"] = true;
-            using var clearResult = await InvokeMethodAsync(diskObj, "Clear", clearParams, ct).ConfigureAwait(false);
-            var clearCode = GetUInt32(clearResult, "ReturnValue");
-            if (clearCode != 0 && clearCode != 41001) // 41001 = Disk is already uninitialized/raw
+            if (diskObj is null)
             {
-                var ext = ExtractExtendedStatus(clearResult);
-                return new StorageOperationResult(false, clearCode, $"MSFT_Disk.Clear failed ({clearCode}): {ext}");
+                return new StorageOperationResult(
+                    false,
+                    404,
+                    $"Could not locate MSFT_Disk for disk {volume.DiskNumber} (UniqueId={volume.DiskUniqueId}).");
+            }
+
+            // 1. Clear-Disk -Number N -RemoveData -RemoveOEM
+            output.Report($"[Storage API] Clearing disk {volume.DiskNumber} (MSFT_Disk.Clear RemoveData=true, RemoveOEM=true)...");
+            using (var clearParams = diskObj.GetMethodParameters("Clear"))
+            {
+                clearParams["RemoveData"] = true;
+                clearParams["RemoveOEM"] = true;
+                using var clearResult = await InvokeMethodAsync(diskObj, "Clear", clearParams, ct).ConfigureAwait(false);
+                var clearCode = GetUInt32(clearResult, "ReturnValue");
+                if (clearCode != 0 && clearCode != 41001) // 41001 = Disk is already uninitialized/raw
+                {
+                    var ext = ExtractExtendedStatus(clearResult);
+                    return new StorageOperationResult(false, clearCode, $"MSFT_Disk.Clear failed ({clearCode}): {ext}");
+                }
+            }
+
+            // 2. Initialize-Disk
+            var styleName = useGpt ? "GPT" : "MBR";
+            output.Report($"[Storage API] Initializing disk {volume.DiskNumber} as {styleName}...");
+            using (var initParams = diskObj.GetMethodParameters("Initialize"))
+            {
+                initParams["PartitionStyle"] = useGpt ? PartitionStyleGpt : PartitionStyleMbr;
+                using var initResult = await InvokeMethodAsync(diskObj, "Initialize", initParams, ct).ConfigureAwait(false);
+                var initCode = GetUInt32(initResult, "ReturnValue");
+                if (initCode != 0)
+                {
+                    var ext = ExtractExtendedStatus(initResult);
+                    return new StorageOperationResult(false, initCode, $"MSFT_Disk.Initialize failed ({initCode}): {ext}");
+                }
+            }
+
+            // 3. New-Partition -UseMaximumSize -AssignDriveLetter
+            output.Report($"[Storage API] Creating primary partition on disk {volume.DiskNumber}...");
+            using (var partParams = diskObj.GetMethodParameters("CreatePartition"))
+            {
+                partParams["UseMaximumSize"] = true;
+                partParams["AssignDriveLetter"] = true;
+                using var partResult = await InvokeMethodAsync(diskObj, "CreatePartition", partParams, ct).ConfigureAwait(false);
+                var partCode = GetUInt32(partResult, "ReturnValue");
+                if (partCode != 0)
+                {
+                    var ext = ExtractExtendedStatus(partResult);
+                    return new StorageOperationResult(false, partCode, $"MSFT_Disk.CreatePartition failed ({partCode}): {ext}");
+                }
+            }
+
+            // 4. Wait briefly for Windows VolMgr to surface the new MSFT_Volume, then format it
+            output.Report($"[Storage API] Waiting for Windows to mount new volume on disk {volume.DiskNumber}...");
+            ManagementObject? newVolume = null;
+            for (var attempt = 0; attempt < 20; attempt++)
+            {
+                ct.ThrowIfCancellationRequested();
+                newVolume = await Task.Run(
+                    () => FindFirstVolumeForDisk(scope, volume.DiskUniqueId, volume.DiskNumber),
+                    ct).ConfigureAwait(false);
+                if (newVolume is not null)
+                {
+                    break;
+                }
+
+                await Task.Delay(250, ct).ConfigureAwait(false);
+            }
+
+            if (newVolume is null)
+            {
+                return new StorageOperationResult(
+                    false,
+                    404,
+                    $"Partition was created on disk {volume.DiskNumber}, but Windows did not expose an MSFT_Volume within 5 seconds.");
+            }
+
+            using (newVolume)
+            {
+                var newVolumeGuid = newVolume["UniqueId"]?.ToString()?.Trim();
+                output.Report($"[Storage API] Formatting new volume {newVolumeGuid} as {fsName}...");
+
+                using var fmtParams = newVolume.GetMethodParameters("Format");
+                fmtParams["FileSystem"] = fsName;
+                if (!string.IsNullOrEmpty(sanitizedLabel))
+                {
+                    fmtParams["FileSystemLabel"] = sanitizedLabel;
+                }
+
+                fmtParams["Full"] = false;
+                fmtParams["Force"] = true;
+
+                using var fmtResult = await InvokeMethodAsync(newVolume, "Format", fmtParams, ct).ConfigureAwait(false);
+                var fmtCode = GetUInt32(fmtResult, "ReturnValue");
+                if (fmtCode != 0)
+                {
+                    var ext = ExtractExtendedStatus(fmtResult);
+                    return new StorageOperationResult(false, fmtCode, $"MSFT_Volume.Format after wipe failed ({fmtCode}): {ext}");
+                }
+
+                var finalLetter = ParseDriveLetter(newVolume["DriveLetter"]);
+                if (fmtResult?["FormattedVolume"] is ManagementBaseObject formattedVol)
+                {
+                    newVolumeGuid = formattedVol["UniqueId"]?.ToString()?.Trim() ?? newVolumeGuid;
+                    finalLetter = ParseDriveLetter(formattedVol["DriveLetter"]) ?? finalLetter;
+                }
+
+                var okMsg = $"Disk {volume.DiskNumber} cleared, initialized ({styleName}), partitioned, and formatted as {fsName}.";
+                output.Report($"[Storage API] {okMsg}");
+                return new StorageOperationResult(true, 0, okMsg, newVolumeGuid, finalLetter);
+            }
+        }
+    }
+
+    public async Task<StorageOperationResult> ClearDiskReadOnlyAsync(
+        UsbVolumeInfo volume,
+        IProgress<string> output,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(volume);
+        ArgumentNullException.ThrowIfNull(output);
+
+        output.Report($"[Storage API] Clearing software Read-Only attribute on Disk {volume.DiskNumber} (MSFT_Disk.SetAttributes IsReadOnly=false)...");
+
+        var (scope, diskObj) = await Task.Run(() =>
+        {
+            var connectedScope = CreateConnectedScope();
+            var foundDisk = FindDiskObject(connectedScope, volume.DiskUniqueId, volume.DiskNumber);
+            return (connectedScope, foundDisk);
+        }, ct).ConfigureAwait(false);
+
+        using (diskObj)
+        {
+            if (diskObj is null)
+            {
+                return new StorageOperationResult(
+                    false,
+                    404,
+                    $"Could not locate MSFT_Disk for disk {volume.DiskNumber}.");
+            }
+
+            using var inParams = diskObj.GetMethodParameters("SetAttributes");
+            inParams["IsReadOnly"] = false;
+
+            using var outParams = await InvokeMethodAsync(diskObj, "SetAttributes", inParams, ct).ConfigureAwait(false);
+            var code = GetUInt32(outParams, "ReturnValue");
+            if (code != 0)
+            {
+                var ext = ExtractExtendedStatus(outParams);
+                var fail = $"MSFT_Disk.SetAttributes(IsReadOnly=false) failed ({code}): {ext}";
+                output.Report($"[Storage API] {fail}");
+                return new StorageOperationResult(false, code, fail);
             }
         }
 
-        // 2. Initialize-Disk
-        var styleName = useGpt ? "GPT" : "MBR";
-        output.Report($"[Storage API] Initializing disk {volume.DiskNumber} as {styleName}...");
-        using (var initParams = diskObj.GetMethodParameters("Initialize"))
+        // Re-query disk state to verify whether hardware/firmware still forces read-only mode.
+        var stillReadOnly = await Task.Run(() =>
         {
-            initParams["PartitionStyle"] = useGpt ? PartitionStyleGpt : PartitionStyleMbr;
-            using var initResult = await InvokeMethodAsync(diskObj, "Initialize", initParams, ct).ConfigureAwait(false);
-            var initCode = GetUInt32(initResult, "ReturnValue");
-            if (initCode != 0)
-            {
-                var ext = ExtractExtendedStatus(initResult);
-                return new StorageOperationResult(false, initCode, $"MSFT_Disk.Initialize failed ({initCode}): {ext}");
-            }
+            using var refreshed = FindDiskObject(scope, volume.DiskUniqueId, volume.DiskNumber);
+            return refreshed is not null && refreshed["IsReadOnly"] is bool ro && ro;
+        }, ct).ConfigureAwait(false);
+
+        if (stillReadOnly)
+        {
+            const string hwLocked =
+                "Windows cleared the software attribute, but the disk STILL reports IsReadOnly=true. This typically indicates a physical write-protect switch or failing flash memory that entered permanent hardware read-only mode (create a disk image to recover data).";
+            output.Report($"[Storage API] {hwLocked}");
+            return new StorageOperationResult(false, 19, hwLocked);
         }
 
-        // 3. New-Partition -UseMaximumSize -AssignDriveLetter
-        output.Report($"[Storage API] Creating primary partition on disk {volume.DiskNumber}...");
-        using (var partParams = diskObj.GetMethodParameters("CreatePartition"))
-        {
-            partParams["UseMaximumSize"] = true;
-            partParams["AssignDriveLetter"] = true;
-            using var partResult = await InvokeMethodAsync(diskObj, "CreatePartition", partParams, ct).ConfigureAwait(false);
-            var partCode = GetUInt32(partResult, "ReturnValue");
-            if (partCode != 0)
-            {
-                var ext = ExtractExtendedStatus(partResult);
-                return new StorageOperationResult(false, partCode, $"MSFT_Disk.CreatePartition failed ({partCode}): {ext}");
-            }
-        }
-
-        // 4. Wait briefly for Windows VolMgr to surface the new MSFT_Volume, then format it
-        output.Report($"[Storage API] Waiting for Windows to mount new volume on disk {volume.DiskNumber}...");
-        ManagementObject? newVolume = null;
-        for (var attempt = 0; attempt < 20; attempt++)
-        {
-            ct.ThrowIfCancellationRequested();
-            newVolume = FindFirstVolumeForDisk(scope, volume.DiskUniqueId, volume.DiskNumber);
-            if (newVolume is not null)
-            {
-                break;
-            }
-
-            await Task.Delay(250, ct).ConfigureAwait(false);
-        }
-
-        if (newVolume is null)
-        {
-            return new StorageOperationResult(
-                false,
-                404,
-                $"Partition was created on disk {volume.DiskNumber}, but Windows did not expose an MSFT_Volume within 5 seconds.");
-        }
-
-        using (newVolume)
-        {
-            var newVolumeGuid = newVolume["UniqueId"]?.ToString()?.Trim();
-            output.Report($"[Storage API] Formatting new volume {newVolumeGuid} as {fsName}...");
-
-            using var fmtParams = newVolume.GetMethodParameters("Format");
-            fmtParams["FileSystem"] = fsName;
-            if (!string.IsNullOrEmpty(sanitizedLabel))
-            {
-                fmtParams["FileSystemLabel"] = sanitizedLabel;
-            }
-
-            fmtParams["Full"] = false;
-            fmtParams["Force"] = true;
-
-            using var fmtResult = await InvokeMethodAsync(newVolume, "Format", fmtParams, ct).ConfigureAwait(false);
-            var fmtCode = GetUInt32(fmtResult, "ReturnValue");
-            if (fmtCode != 0)
-            {
-                var ext = ExtractExtendedStatus(fmtResult);
-                return new StorageOperationResult(false, fmtCode, $"MSFT_Volume.Format after wipe failed ({fmtCode}): {ext}");
-            }
-
-            var finalLetter = ParseDriveLetter(newVolume["DriveLetter"]);
-            if (fmtResult?["FormattedVolume"] is ManagementBaseObject formattedVol)
-            {
-                newVolumeGuid = formattedVol["UniqueId"]?.ToString()?.Trim() ?? newVolumeGuid;
-                finalLetter = ParseDriveLetter(formattedVol["DriveLetter"]) ?? finalLetter;
-            }
-
-            var okMsg = $"Disk {volume.DiskNumber} cleared, initialized ({styleName}), partitioned, and formatted as {fsName}.";
-            output.Report($"[Storage API] {okMsg}");
-            return new StorageOperationResult(true, 0, okMsg, newVolumeGuid, finalLetter);
-        }
+        var ok = $"Read-Only attribute cleared on Disk {volume.DiskNumber}. The drive is now writable.";
+        output.Report($"[Storage API] {ok}");
+        return new StorageOperationResult(true, 0, ok, volume.VolumeGuid, volume.DriveLetter);
     }
 
     private static ManagementScope CreateConnectedScope()

@@ -23,6 +23,7 @@ public sealed class RepairService
     private readonly IMalwareScanner _malwareScanner;
     private readonly IUnhideService _unhideService;
     private readonly IDiskImager _diskImager;
+    private readonly IDeviceEjector _deviceEjector;
     private readonly SafetyGuard _safetyGuard;
     private readonly IAuditLogger _auditLogger;
     private readonly TimeProvider _timeProvider;
@@ -36,7 +37,8 @@ public sealed class RepairService
         IDiskImager diskImager,
         SafetyGuard safetyGuard,
         IAuditLogger auditLogger,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        IDeviceEjector? deviceEjector = null)
     {
         ArgumentNullException.ThrowIfNull(driveProvider);
         ArgumentNullException.ThrowIfNull(storageOperations);
@@ -53,6 +55,7 @@ public sealed class RepairService
         _malwareScanner = malwareScanner;
         _unhideService = unhideService;
         _diskImager = diskImager;
+        _deviceEjector = deviceEjector ?? new Win32DeviceEjector();
         _safetyGuard = safetyGuard;
         _auditLogger = auditLogger;
         _timeProvider = timeProvider ?? TimeProvider.System;
@@ -91,6 +94,7 @@ public sealed class RepairService
             requireWritable: requireWritable,
             requireVolumeGuid: false,
             requireDriveLetter: false,
+            blockIfBitLockerLocked: true,
             ct).ConfigureAwait(false);
 
         if (!safety.IsSafe || live is null)
@@ -176,6 +180,7 @@ public sealed class RepairService
             requireWritable: false,
             requireVolumeGuid: false,
             requireDriveLetter: false,
+            blockIfBitLockerLocked: false,
             ct).ConfigureAwait(false);
 
         if (!safety.IsSafe || live is null)
@@ -243,6 +248,7 @@ public sealed class RepairService
             requireWritable: false,
             requireVolumeGuid: false,
             requireDriveLetter: true,
+            blockIfBitLockerLocked: true,
             ct).ConfigureAwait(false);
 
         if (!safety.IsSafe || live is null)
@@ -294,6 +300,7 @@ public sealed class RepairService
             requireWritable: true,
             requireVolumeGuid: false,
             requireDriveLetter: true,
+            blockIfBitLockerLocked: true,
             ct).ConfigureAwait(false);
 
         if (!safety.IsSafe || live is null)
@@ -338,8 +345,18 @@ public sealed class RepairService
     /// <summary>
     /// Step 2 of safe unhiding: re-verifies hardware identity and applies the user-approved <see cref="UnhidePlan"/>.
     /// </summary>
+    public Task<OperationResult<UnhideResult>> ApplyUnhideAsync(
+        UnhidePlan plan,
+        IProgress<string> output,
+        CancellationToken ct) => ApplyUnhideAsync(plan, deleteFlaggedShortcuts: false, output, ct);
+
+    /// <summary>
+    /// Step 2 of safe unhiding: re-verifies hardware identity and applies the user-approved <see cref="UnhidePlan"/>.
+    /// Optionally deletes confirmed shortcut-virus <c>.lnk</c> clones when <paramref name="deleteFlaggedShortcuts"/> is true.
+    /// </summary>
     public async Task<OperationResult<UnhideResult>> ApplyUnhideAsync(
         UnhidePlan plan,
+        bool deleteFlaggedShortcuts,
         IProgress<string> output,
         CancellationToken ct)
     {
@@ -352,6 +369,7 @@ public sealed class RepairService
             requireWritable: true,
             requireVolumeGuid: false,
             requireDriveLetter: true,
+            blockIfBitLockerLocked: true,
             ct).ConfigureAwait(false);
 
         if (!safety.IsSafe || live is null)
@@ -374,25 +392,126 @@ public sealed class RepairService
 
         try
         {
-            var result = await _unhideService.ApplyUnhideAsync(plan, output, ct).ConfigureAwait(false);
+            var result = await _unhideService
+                .ApplyUnhideAsync(plan, deleteFlaggedShortcuts, output, ct)
+                .ConfigureAwait(false);
 
             await WriteAuditAsync(
                 action: "ApplyUnhide",
                 volume: live,
-                commandSummary: $"ScopedUnhide {liveRoot} ({plan.ItemsToUnhide.Count} planned)",
+                commandSummary: $"ScopedUnhide {liveRoot} ({plan.ItemsToUnhide.Count} planned, DeleteShortcuts={deleteFlaggedShortcuts})",
                 outcome: result.FailedCount == 0 ? "Succeeded" : "CompletedWithErrors",
-                details: $"Modified={result.ModifiedCount}, Skipped={result.SkippedCount}, Failed={result.FailedCount}")
+                details: $"Modified={result.ModifiedCount}, DeletedShortcuts={result.DeletedShortcutsCount}, Skipped={result.SkippedCount}, Failed={result.FailedCount}")
                 .ConfigureAwait(false);
 
             return OperationResult.Ok(
                 result,
-                $"Unhide finished: {result.ModifiedCount} item(s) restored, {result.SkippedCount} skipped, {result.FailedCount} failed.");
+                $"Unhide finished: {result.ModifiedCount} item(s) restored, {result.DeletedShortcutsCount} shortcut clone(s) deleted, {result.SkippedCount} skipped, {result.FailedCount} failed.");
         }
         catch (OperationCanceledException)
         {
             await WriteAuditAsync("ApplyUnhide", live, $"ScopedUnhide {liveRoot}", "Cancelled", "Cancelled by user.")
                 .ConfigureAwait(false);
             return OperationResult.WasCancelled<UnhideResult>();
+        }
+    }
+
+    /// <summary>
+    /// Clears the software Read-Only attribute on a verified USB disk via <c>MSFT_Disk.SetAttributes(IsReadOnly: false)</c>
+    /// and verifies whether hardware/firmware still forces read-only mode.
+    /// </summary>
+    public async Task<OperationResult<StorageOperationResult>> ClearReadOnlyAttributeAsync(
+        DriveIdentity target,
+        IProgress<string> output,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(output);
+
+        var (live, safety) = await ReverifyTargetAsync(
+            actionName: "ClearReadOnly",
+            expected: target,
+            requireWritable: false,
+            requireVolumeGuid: false,
+            requireDriveLetter: false,
+            blockIfBitLockerLocked: false,
+            ct).ConfigureAwait(false);
+
+        if (!safety.IsSafe || live is null)
+        {
+            output.Report($"[SafetyGuard] Blocked Clear Read-Only: {safety.Summary}");
+            return OperationResult.Fail<StorageOperationResult>($"Blocked by SafetyGuard: {safety.Summary}");
+        }
+
+        var cmdSummary = $"MSFT_Disk.SetAttributes Disk={live.DiskNumber} IsReadOnly=false";
+        try
+        {
+            var result = await _storageOperations.ClearDiskReadOnlyAsync(live, output, ct).ConfigureAwait(false);
+
+            await WriteAuditAsync(
+                action: "ClearReadOnly",
+                volume: live,
+                commandSummary: cmdSummary,
+                outcome: result.Succeeded ? "Succeeded" : "Failed",
+                details: result.Message).ConfigureAwait(false);
+
+            return result.Succeeded
+                ? OperationResult.Ok(result, result.Message)
+                : OperationResult.Fail(result.Message, result);
+        }
+        catch (OperationCanceledException)
+        {
+            await WriteAuditAsync("ClearReadOnly", live, cmdSummary, "Cancelled", "Cancelled by user.")
+                .ConfigureAwait(false);
+            return OperationResult.WasCancelled<StorageOperationResult>();
+        }
+    }
+
+    /// <summary>
+    /// Safely locks, dismounts, and ejects a verified USB drive so it can be unplugged cleanly.
+    /// </summary>
+    public async Task<OperationResult> SafeEjectAsync(
+        DriveIdentity target,
+        IProgress<string> output,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(output);
+
+        var (live, safety) = await ReverifyTargetAsync(
+            actionName: "SafeEject",
+            expected: target,
+            requireWritable: false,
+            requireVolumeGuid: false,
+            requireDriveLetter: false,
+            blockIfBitLockerLocked: false,
+            ct).ConfigureAwait(false);
+
+        if (!safety.IsSafe || live is null)
+        {
+            output.Report($"[SafetyGuard] Blocked Safe Eject: {safety.Summary}");
+            return OperationResult.Fail($"Blocked by SafetyGuard: {safety.Summary}");
+        }
+
+        var cmdSummary = $"SafeEject Disk={live.DiskNumber} ({live.DriveSelector ?? live.VolumeGuid})";
+        try
+        {
+            var result = await _deviceEjector.SafeEjectAsync(live, output, ct).ConfigureAwait(false);
+
+            await WriteAuditAsync(
+                action: "SafeEject",
+                volume: live,
+                commandSummary: cmdSummary,
+                outcome: result.Succeeded ? "Succeeded" : "Failed",
+                details: result.Message).ConfigureAwait(false);
+
+            return result;
+        }
+        catch (OperationCanceledException)
+        {
+            await WriteAuditAsync("SafeEject", live, cmdSummary, "Cancelled", "Cancelled by user.")
+                .ConfigureAwait(false);
+            return OperationResult.WasCancelled();
         }
     }
 
@@ -414,6 +533,7 @@ public sealed class RepairService
             requireWritable: true,
             requireVolumeGuid: true,
             requireDriveLetter: false,
+            blockIfBitLockerLocked: false,
             ct).ConfigureAwait(false);
 
         if (!safety.IsSafe || live is null)
@@ -499,6 +619,7 @@ public sealed class RepairService
             requireWritable: true,
             requireVolumeGuid: false,
             requireDriveLetter: false,
+            blockIfBitLockerLocked: false,
             ct).ConfigureAwait(false);
 
         if (!safety.IsSafe || live is null)
@@ -772,6 +893,7 @@ public sealed class RepairService
         bool requireWritable,
         bool requireVolumeGuid,
         bool requireDriveLetter,
+        bool blockIfBitLockerLocked,
         CancellationToken ct)
     {
         var live = await _driveProvider.FindByIdentityAsync(expected, ct).ConfigureAwait(false);
@@ -780,7 +902,8 @@ public sealed class RepairService
             live,
             requireWritable: requireWritable,
             requireVolumeGuid: requireVolumeGuid,
-            requireDriveLetter: requireDriveLetter);
+            requireDriveLetter: requireDriveLetter,
+            blockIfBitLockerLocked: blockIfBitLockerLocked);
 
         if (!safety.IsSafe)
         {

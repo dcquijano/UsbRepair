@@ -139,4 +139,17 @@ public sealed class SafetyGuardTests
         Assert.True(SafetyGuard.ValidateFileSystemForSize(largeUsb, TargetFileSystem.Ntfs).IsSafe);
         Assert.True(SafetyGuard.ValidateFileSystemForSize(smallUsb, TargetFileSystem.Fat32).IsSafe);
     }
+
+    [Fact]
+    public void VerifyBeforeDestructiveAction_BlocksBitLockerLockedVolumeWhenRequested()
+    {
+        var lockedUsb = TestVolumes.SafeUsbFlash() with { IsBitLockerLocked = true, BitLockerStatus = "BitLocker Locked" };
+
+        var blocked = _guard.VerifyBeforeDestructiveAction(lockedUsb.ToIdentity(), lockedUsb, blockIfBitLockerLocked: true);
+        Assert.False(blocked.IsSafe);
+        Assert.Contains(blocked.Reasons, r => r.Contains("BitLocker", StringComparison.OrdinalIgnoreCase));
+
+        var allowedForImageOrWipe = _guard.VerifyBeforeDestructiveAction(lockedUsb.ToIdentity(), lockedUsb, requireWritable: false, blockIfBitLockerLocked: false);
+        Assert.True(allowedForImageOrWipe.IsSafe);
+    }
 }

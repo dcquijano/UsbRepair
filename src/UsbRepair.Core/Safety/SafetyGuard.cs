@@ -98,7 +98,8 @@ public sealed class SafetyGuard
         UsbVolumeInfo? liveVolume,
         bool requireWritable = true,
         bool requireVolumeGuid = false,
-        bool requireDriveLetter = false)
+        bool requireDriveLetter = false,
+        bool blockIfBitLockerLocked = false)
     {
         ArgumentNullException.ThrowIfNull(expectedIdentity);
 
@@ -109,6 +110,12 @@ public sealed class SafetyGuard
         }
 
         var reasons = new List<string>();
+
+        if (blockIfBitLockerLocked && liveVolume.IsBitLockerLocked)
+        {
+            reasons.Add(
+                $"Volume {liveVolume.DriveSelector ?? liveVolume.VolumeGuid ?? $"Disk {liveVolume.DiskNumber}"} is locked by BitLocker. Unlock it in Windows before running this operation.");
+        }
 
         if (liveVolume.DiskNumber != expectedIdentity.DiskNumber)
         {

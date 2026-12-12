@@ -123,7 +123,29 @@ public sealed class VhdxIntegrationTests
             Assert.True(imgRes.Succeeded, imgRes.Message);
             Assert.Equal(vhdxVolume.DiskSizeBytes, (ulong)new FileInfo(imagePath).Length);
 
-            // 8. Real Storage CIM Format (MSFT_Volume.Format) reformatting VHDX to exFAT!
+            // 8. Real Clear Read-Only test (set read-only via PowerShell, clear via RepairService)
+            await runner.RunAsync(
+                "powershell.exe",
+                ["-NoProfile", "-Command", $"Set-Disk -Number {vhdxVolume.DiskNumber} -IsReadOnly $true"],
+                log,
+                CancellationToken.None);
+            var clearRoRes = await service.ClearReadOnlyAttributeAsync(vhdxVolume.ToIdentity(), log, CancellationToken.None);
+            Assert.True(clearRoRes.Succeeded, clearRoRes.Message);
+
+            // 9. Mark volume dirty via fsutil to simulate real corruption, then verify Storage API repair clears it!
+            await runner.RunAsync(
+                "fsutil.exe",
+                ["dirty", "set", vhdxVolume.DriveSelector!],
+                log,
+                CancellationToken.None);
+            var dirtyRepairRes = await service.RepairVolumeAsync(
+                vhdxVolume.ToIdentity(),
+                RepairMode.OfflineScanAndFix,
+                log,
+                CancellationToken.None);
+            Assert.True(dirtyRepairRes.Succeeded, dirtyRepairRes.Message);
+
+            // 10. Real Storage CIM Format (MSFT_Volume.Format) reformatting VHDX to exFAT!
             var fmtRes = await service.FormatVolumeAsync(
                 new FormatRequest(
                     vhdxVolume.ToIdentity(),
@@ -135,12 +157,28 @@ public sealed class VhdxIntegrationTests
                 CancellationToken.None);
             Assert.True(fmtRes.Succeeded, fmtRes.Message);
 
-            // 9. Verify audit log captured all operations!
+            // 11. Real WipeAndFormatDiskAsync (MSFT_Disk.Clear -> Initialize -> CreatePartition -> Format)!
+            var freshBeforeWipe = await driveProvider.FindByIdentityAsync(vhdxVolume.ToIdentity());
+            Assert.NotNull(freshBeforeWipe);
+            var wipeRes = await service.WipeAndFormatDiskAsync(
+                new WipeDiskRequest(
+                    freshBeforeWipe.ToIdentity(),
+                    TargetFileSystem.Ntfs,
+                    "VHDX_WIPED",
+                    UseGpt: false,
+                    ConfirmationToken: $"WIPE DISK {freshBeforeWipe.DiskNumber}"),
+                log,
+                CancellationToken.None);
+            Assert.True(wipeRes.Succeeded, wipeRes.Message);
+
+            // 12. Verify audit log captured all operations!
             var auditText = await File.ReadAllTextAsync(auditPath);
             Assert.Contains("ApplyUnhide", auditText, StringComparison.Ordinal);
             Assert.Contains("Repair:ScanAndFix", auditText, StringComparison.Ordinal);
             Assert.Contains("CreateDiskImage", auditText, StringComparison.Ordinal);
+            Assert.Contains("ClearReadOnly", auditText, StringComparison.Ordinal);
             Assert.Contains("FormatVolume", auditText, StringComparison.Ordinal);
+            Assert.Contains("WipeDisk", auditText, StringComparison.Ordinal);
         }
         finally
         {

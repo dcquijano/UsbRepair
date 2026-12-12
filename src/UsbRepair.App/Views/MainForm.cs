@@ -19,7 +19,8 @@ public sealed class MainForm : Form, IMainView
     private readonly TextBox _logBox;
     private readonly ProgressBar _progressBar;
     private readonly Label _statusLabel;
-    private readonly Label _auditPathLabel;
+    private readonly LinkLabel _auditPathLink;
+    private readonly System.Windows.Forms.Timer _deviceChangeDebounceTimer;
 
     private readonly Button _refreshButton;
     private readonly Button _checkUpdatesButton;
@@ -29,15 +30,24 @@ public sealed class MainForm : Form, IMainView
     private readonly Button _imageButton;
     private readonly Button _malwareScanButton;
     private readonly Button _unhideButton;
+    private readonly Button _clearReadOnlyButton;
+    private readonly Button _safeEjectButton;
     private readonly Button _formatButton;
     private readonly Button _wipeButton;
+    private readonly Button _exportReportButton;
     private readonly Button _cancelButton;
     private readonly Button _clearLogButton;
 
+    private const int WmDeviceChange = 0x0219;
+    private const int DbtDeviceArrival = 0x8000;
+    private const int DbtDeviceRemoveComplete = 0x8004;
+    private const int DbtDevNodesChanged = 0x0007;
+
     private const string DefaultActionHint =
-        "Hover or focus any action button for details. Tip: For failing USB drives with I/O errors, use 'Create Disk Image...' before running write-heavy repairs.";
+        "Hover or focus any action button for details. USB drives auto-refresh on plug-in/removal. For drives with I/O errors, use 'Create Disk Image...' first.";
 
     private MainPresenter? _presenter;
+    private IReadOnlyList<UsbVolumeInfo> _displayedVolumes = [];
     private bool _allowSilentExitForUpdate;
 
     public MainForm()
@@ -57,6 +67,13 @@ public sealed class MainForm : Form, IMainView
             InitialDelay = 350,
             ReshowDelay = 150,
             ShowAlways = true,
+        };
+
+        _deviceChangeDebounceTimer = new System.Windows.Forms.Timer { Interval = 600 };
+        _deviceChangeDebounceTimer.Tick += async (_, _) =>
+        {
+            _deviceChangeDebounceTimer.Stop();
+            await InvokePresenterAsync(p => p.OnDeviceTopologyChangedAsync()).ConfigureAwait(true);
         };
 
         var mainLayout = new TableLayoutPanel
@@ -216,8 +233,18 @@ public sealed class MainForm : Form, IMainView
         _unhideButton = CreateActionButton(
             "Unhide Files...",
             115,
-            "[Recovery + Preview] Runs Defender pre-scan first, flags suspicious shortcut-virus .lnk clones, skips OS folders (System Volume Information, $RECYCLE.BIN), and previews all changes before applying.",
+            "[Recovery + Preview] Runs Defender pre-scan first, flags suspicious shortcut-virus .lnk clones (with optional safe deletion), skips OS folders (System Volume Information, $RECYCLE.BIN), and previews all changes before applying.",
             async () => await InvokePresenterAsync(p => p.OnUnhideClickedAsync()).ConfigureAwait(true));
+        _clearReadOnlyButton = CreateActionButton(
+            "Clear Read-Only",
+            122,
+            "[Recovery] Clears the software Read-Only flag via MSFT_Disk.SetAttributes(IsReadOnly=false) and verifies whether hardware/firmware still locks the drive.",
+            async () => await InvokePresenterAsync(p => p.OnClearReadOnlyClickedAsync()).ConfigureAwait(true));
+        _safeEjectButton = CreateActionButton(
+            "Safe Eject",
+            95,
+            "[Hardware Safety] Locks, flushes, dismounts, and ejects the selected USB drive via Win32 storage IOCTLs so you can safely unplug it.",
+            async () => await InvokePresenterAsync(p => p.OnSafeEjectClickedAsync()).ConfigureAwait(true));
 
         _formatButton = CreateActionButton(
             "Format Volume...",
@@ -228,7 +255,7 @@ public sealed class MainForm : Form, IMainView
 
         _wipeButton = CreateActionButton(
             "Wipe Disk...",
-            110,
+            105,
             "[Destructive — Full Disk] Clears all partitions on the physical USB disk (MSFT_Disk.Clear), reinitializes MBR/GPT, creates a fresh partition, and formats it. Requires typing WIPE DISK N.",
             async () => await InvokePresenterAsync(p => p.OnWipeClickedAsync()).ConfigureAwait(true));
         _wipeButton.ForeColor = Color.DarkRed;
@@ -241,6 +268,8 @@ public sealed class MainForm : Form, IMainView
             _imageButton,
             _malwareScanButton,
             _unhideButton,
+            _clearReadOnlyButton,
+            _safeEjectButton,
             _formatButton,
             _wipeButton,
         ]);
@@ -283,17 +312,18 @@ public sealed class MainForm : Form, IMainView
         logGroup.Controls.Add(_logBox);
         mainLayout.Controls.Add(logGroup, 0, 5);
 
-        // Row 6: Footer (progress, status, audit log, cancel)
+        // Row 6: Footer (progress, status, export, clear, cancel, clickable audit log, credit)
         var footer = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            ColumnCount = 4,
+            ColumnCount = 5,
             RowCount = 2,
             AutoSize = true,
             Margin = new Padding(0, 8, 0, 0),
         };
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 210));
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 190));
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
@@ -313,11 +343,24 @@ public sealed class MainForm : Form, IMainView
             Maximum = 100,
         };
 
+        _exportReportButton = new Button
+        {
+            Text = "Export Report...",
+            Width = 115,
+            Height = 30,
+            Margin = new Padding(6, 0, 4, 0),
+        };
+        _exportReportButton.Click += (_, _) => _presenter?.OnExportReportClicked();
+        AttachDescription(
+            _exportReportButton,
+            "Exports the detected USB drive summary and full operation output log to a plain-text technician report (.txt).");
+
         _clearLogButton = new Button
         {
             Text = "Clear Log",
-            Width = 90,
+            Width = 85,
             Height = 30,
+            Margin = new Padding(0, 0, 4, 0),
         };
         _clearLogButton.Click += (_, _) => ClearLog();
         AttachDescription(
@@ -327,7 +370,7 @@ public sealed class MainForm : Form, IMainView
         _cancelButton = new Button
         {
             Text = "Cancel Operation",
-            Width = 135,
+            Width = 130,
             Height = 30,
             Enabled = false,
             BackColor = Color.Firebrick,
@@ -339,7 +382,7 @@ public sealed class MainForm : Form, IMainView
             _cancelButton,
             "Immediately cancels the active operation and kills any running child process tree (such as chkdsk.exe or MpCmdRun.exe).");
 
-        _auditPathLabel = new Label
+        _auditPathLink = new LinkLabel
         {
             Text = "Audit log: (initializing)",
             Dock = DockStyle.Fill,
@@ -347,10 +390,14 @@ public sealed class MainForm : Form, IMainView
             AutoEllipsis = true,
             Height = 20,
             TextAlign = ContentAlignment.MiddleLeft,
-            ForeColor = SystemColors.GrayText,
+            LinkColor = Color.FromArgb(22, 62, 128),
             Font = new Font(Font.FontFamily, 8.5f),
             Margin = new Padding(0, 2, 8, 0),
         };
+        _auditPathLink.LinkClicked += (_, _) => _presenter?.OnOpenAuditLogClicked();
+        AttachDescription(
+            _auditPathLink,
+            "Click to open the built-in Audit Log Viewer and inspect every recorded destructive or SafetyGuard-blocked action.");
 
         var creditLabel = new Label
         {
@@ -373,15 +420,16 @@ public sealed class MainForm : Form, IMainView
         };
         metaRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         metaRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        metaRow.Controls.Add(_auditPathLabel, 0, 0);
+        metaRow.Controls.Add(_auditPathLink, 0, 0);
         metaRow.Controls.Add(creditLabel, 1, 0);
 
         footer.Controls.Add(_statusLabel, 0, 0);
         footer.Controls.Add(_progressBar, 1, 0);
-        footer.Controls.Add(_clearLogButton, 2, 0);
-        footer.Controls.Add(_cancelButton, 3, 0);
+        footer.Controls.Add(_exportReportButton, 2, 0);
+        footer.Controls.Add(_clearLogButton, 3, 0);
+        footer.Controls.Add(_cancelButton, 4, 0);
         footer.Controls.Add(metaRow, 0, 1);
-        footer.SetColumnSpan(metaRow, 4);
+        footer.SetColumnSpan(metaRow, 5);
         mainLayout.Controls.Add(footer, 0, 6);
 
         Controls.Add(mainLayout);
@@ -404,8 +452,13 @@ public sealed class MainForm : Form, IMainView
             ? _drivesListView.SelectedItems[0].Tag as UsbVolumeInfo
             : null;
 
+    public IReadOnlyList<UsbVolumeInfo> DisplayedVolumes => _displayedVolumes;
+
+    public string CurrentLogText => _logBox.Text;
+
     public void SetVolumes(IReadOnlyList<UsbVolumeInfo> volumes)
     {
+        _displayedVolumes = volumes;
         var previousIdentity = SelectedVolume?.ToIdentity();
 
         _drivesListView.BeginUpdate();
@@ -414,16 +467,38 @@ public sealed class MainForm : Form, IMainView
         ListViewItem? itemToReselect = null;
         foreach (var vol in volumes)
         {
+            var sizeDisplay = vol.VolumeFreeBytes is { } free
+                ? $"{UsbVolumeInfo.FormatBytes(vol.EffectiveSizeBytes)} ({UsbVolumeInfo.FormatBytes(free)} free)"
+                : UsbVolumeInfo.FormatBytes(vol.EffectiveSizeBytes);
+
+            var statusDisplay = BuildHealthStatusDisplay(vol);
+
             var item = new ListViewItem(vol.DriveSelector ?? "(None)") { Tag = vol };
             item.SubItems.Add(vol.DiskNumber.ToString(System.Globalization.CultureInfo.InvariantCulture));
             item.SubItems.Add(vol.EffectiveModel);
-            item.SubItems.Add(UsbVolumeInfo.FormatBytes(vol.EffectiveSizeBytes));
+            item.SubItems.Add(sizeDisplay);
             item.SubItems.Add(vol.FileSystem);
             item.SubItems.Add(vol.FileSystemLabel);
             item.SubItems.Add(vol.BusType.ToDisplayName());
             item.SubItems.Add(vol.EffectiveSerial);
-            item.SubItems.Add(vol.VolumeHealthStatus == "Unknown" ? vol.DiskHealthStatus : vol.VolumeHealthStatus);
+            item.SubItems.Add(statusDisplay);
             item.SubItems.Add(vol.VolumeGuid ?? "(Unmounted / RAW)");
+
+            if (vol.IsBitLockerLocked)
+            {
+                item.BackColor = Color.Lavender;
+            }
+            else if (vol.IsReadOnly)
+            {
+                item.BackColor = Color.LemonChiffon;
+            }
+            else if (string.Equals(vol.FileSystem, "RAW", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(vol.VolumeHealthStatus, "Unhealthy", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(vol.DiskHealthStatus, "Unhealthy", StringComparison.OrdinalIgnoreCase))
+            {
+                item.BackColor = Color.MistyRose;
+            }
+
             _drivesListView.Items.Add(item);
 
             if (previousIdentity is not null &&
@@ -459,6 +534,8 @@ public sealed class MainForm : Form, IMainView
         _imageButton.Enabled = !isBusy;
         _malwareScanButton.Enabled = !isBusy;
         _unhideButton.Enabled = !isBusy;
+        _clearReadOnlyButton.Enabled = !isBusy;
+        _safeEjectButton.Enabled = !isBusy;
         _formatButton.Enabled = !isBusy;
         _wipeButton.Enabled = !isBusy;
         _cancelButton.Enabled = isBusy;
@@ -486,7 +563,7 @@ public sealed class MainForm : Form, IMainView
 
     public void SetAuditLogPath(string path)
     {
-        _auditPathLabel.Text = $"Audit log: {path}";
+        _auditPathLink.Text = $"Audit log: {path} (Click to view)";
     }
 
     public void AppendLog(string message)
@@ -514,10 +591,45 @@ public sealed class MainForm : Form, IMainView
             DefaultExt = "img",
             FileName = $"usb-disk{volume.DiskNumber}-{DateTime.Now:yyyyMMdd-HHmmss}.img",
             AddExtension = true,
+            OverwritePrompt = false,
+        };
+
+        return sfd.ShowDialog(this) == DialogResult.OK ? sfd.FileName : null;
+    }
+
+    public bool ConfirmResumeExistingImage(string imagePath)
+    {
+        var res = MessageBox.Show(
+            this,
+            $"An existing partial image and checkpoint log were found for:\n{imagePath}\n\n" +
+            "Click Yes to resume from the last completed sector checkpoint, or No to overwrite and start from byte 0.",
+            "Resume Interrupted Disk Image?",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Question,
+            MessageBoxDefaultButton.Button1);
+
+        return res == DialogResult.Yes;
+    }
+
+    public string? PromptExportReportPath()
+    {
+        using var sfd = new SaveFileDialog
+        {
+            Title = "Export Technician Diagnostic Report",
+            Filter = "Text Report (*.txt)|*.txt|All Files (*.*)|*.*",
+            DefaultExt = "txt",
+            FileName = $"usbrepair-report-{DateTime.Now:yyyyMMdd-HHmmss}.txt",
+            AddExtension = true,
             OverwritePrompt = true,
         };
 
         return sfd.ShowDialog(this) == DialogResult.OK ? sfd.FileName : null;
+    }
+
+    public void OpenAuditLogViewer(string auditLogPath)
+    {
+        using var viewer = new AuditLogViewerDialog(auditLogPath);
+        viewer.ShowDialog(this);
     }
 
     public bool ConfirmDeepBadSectorRecovery(UsbVolumeInfo volume)
@@ -550,10 +662,11 @@ public sealed class MainForm : Form, IMainView
         return result == DialogResult.Yes;
     }
 
-    public bool ConfirmUnhidePlan(UnhidePreparation preparation)
+    public UnhideConfirmResult ConfirmUnhidePlan(UnhidePreparation preparation)
     {
         using var dialog = new UnhidePreviewDialog(preparation);
-        return dialog.ShowDialog(this) == DialogResult.OK;
+        var confirmed = dialog.ShowDialog(this) == DialogResult.OK;
+        return new UnhideConfirmResult(confirmed, confirmed && dialog.DeleteFlaggedShortcuts);
     }
 
     public FormatDialogResult? PromptFormatConfirmation(UsbVolumeInfo volume)
@@ -660,14 +773,53 @@ public sealed class MainForm : Form, IMainView
         return string.Join(Environment.NewLine, lines);
     }
 
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+
+        if (m.Msg == WmDeviceChange)
+        {
+            var eventType = m.WParam.ToInt32();
+            if (eventType is DbtDeviceArrival or DbtDeviceRemoveComplete or DbtDevNodesChanged)
+            {
+                _deviceChangeDebounceTimer.Stop();
+                _deviceChangeDebounceTimer.Start();
+            }
+        }
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
+            _deviceChangeDebounceTimer.Stop();
+            _deviceChangeDebounceTimer.Dispose();
             _toolTip.Dispose();
         }
 
         base.Dispose(disposing);
+    }
+
+    private static string BuildHealthStatusDisplay(UsbVolumeInfo vol)
+    {
+        var parts = new List<string>();
+        var baseHealth = vol.VolumeHealthStatus == "Unknown" ? vol.DiskHealthStatus : vol.VolumeHealthStatus;
+        if (!string.IsNullOrWhiteSpace(baseHealth))
+        {
+            parts.Add(baseHealth);
+        }
+
+        if (vol.IsReadOnly)
+        {
+            parts.Add("Read-Only");
+        }
+
+        if (vol.IsBitLockerLocked)
+        {
+            parts.Add("BitLocker Locked");
+        }
+
+        return string.Join(" | ", parts);
     }
 
     private async Task InvokePresenterAsync(Func<MainPresenter, Task> call)

@@ -36,6 +36,8 @@ public sealed partial class GitHubAppUpdater : IAppUpdater, IDisposable
     private readonly bool _ownsHttpClient;
     private readonly string _latestReleaseApiUrl;
     private readonly string _stagingRootDirectory;
+    private readonly IAuthenticodeVerifier _authenticodeVerifier;
+    private readonly bool _requireAuthenticodeSignature;
 
     [GeneratedRegex(@"^v?(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)", RegexOptions.CultureInvariant)]
     private static partial Regex SemVerRegex();
@@ -43,7 +45,9 @@ public sealed partial class GitHubAppUpdater : IAppUpdater, IDisposable
     public GitHubAppUpdater(
         HttpClient? httpClient = null,
         string? latestReleaseApiUrl = null,
-        string? stagingRootDirectory = null)
+        string? stagingRootDirectory = null,
+        IAuthenticodeVerifier? authenticodeVerifier = null,
+        bool requireAuthenticodeSignature = false)
     {
         _latestReleaseApiUrl = string.IsNullOrWhiteSpace(latestReleaseApiUrl)
             ? DefaultLatestReleaseApiUrl
@@ -52,6 +56,9 @@ public sealed partial class GitHubAppUpdater : IAppUpdater, IDisposable
         _stagingRootDirectory = string.IsNullOrWhiteSpace(stagingRootDirectory)
             ? Path.Combine(Path.GetTempPath(), "UsbRepairUpdates")
             : stagingRootDirectory;
+
+        _authenticodeVerifier = authenticodeVerifier ?? new Win32AuthenticodeVerifier();
+        _requireAuthenticodeSignature = requireAuthenticodeSignature;
 
         if (httpClient is not null)
         {
@@ -325,7 +332,25 @@ public sealed partial class GitHubAppUpdater : IAppUpdater, IDisposable
                     Message: mismatchMsg);
             }
 
-            var okMsg = $"Downloaded and verified {safeFileName} (SHA-256: {actualHash[..16]}...).";
+            var authCheck = _authenticodeVerifier.VerifyFile(destinationPath);
+            output.Report($"[Updater] Authenticode check: {authCheck.Summary}");
+
+            if (authCheck.Status == AuthenticodeStatus.InvalidOrUntrusted ||
+                (_requireAuthenticodeSignature && authCheck.Status != AuthenticodeStatus.ValidSignature))
+            {
+                TryDeleteFile(destinationPath);
+                var authFailMsg = $"Authenticode verification rejected '{safeFileName}': {authCheck.Summary}. Downloaded file was deleted.";
+                output.Report($"[Updater] {authFailMsg}");
+                return new UpdateDownloadResult(
+                    Succeeded: false,
+                    InstallMode: mode,
+                    DownloadedFilePath: string.Empty,
+                    VerifiedSha256Hex: actualHash,
+                    Update: update,
+                    Message: authFailMsg);
+            }
+
+            var okMsg = $"Downloaded and verified {safeFileName} (SHA-256: {actualHash[..16]}... | {authCheck.Status}).";
             output.Report($"[Updater] {okMsg}");
             return new UpdateDownloadResult(
                 Succeeded: true,

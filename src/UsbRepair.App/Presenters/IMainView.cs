@@ -15,6 +15,10 @@ public sealed record WipeDialogResult(
     bool UseGpt,
     string ConfirmationToken);
 
+public sealed record UnhideConfirmResult(
+    bool Confirmed,
+    bool DeleteFlaggedShortcuts);
+
 /// <summary>
 /// Passive view abstraction for <see cref="MainPresenter"/>.
 /// Keeping the Form passive allows all presenter flows to be unit-tested without WinForms handles.
@@ -22,6 +26,8 @@ public sealed record WipeDialogResult(
 public interface IMainView
 {
     UsbVolumeInfo? SelectedVolume { get; }
+    IReadOnlyList<UsbVolumeInfo> DisplayedVolumes { get; }
+    string CurrentLogText { get; }
 
     void SetVolumes(IReadOnlyList<UsbVolumeInfo> volumes);
     void SetBusy(bool isBusy, string statusText);
@@ -32,9 +38,12 @@ public interface IMainView
     void ClearLog();
 
     string? PromptSaveImagePath(UsbVolumeInfo volume);
+    bool ConfirmResumeExistingImage(string imagePath);
+    string? PromptExportReportPath();
+    void OpenAuditLogViewer(string auditLogPath);
     bool ConfirmDeepBadSectorRecovery(UsbVolumeInfo volume);
     bool ConfirmImageBeforeRepairOffer(UsbVolumeInfo volume);
-    bool ConfirmUnhidePlan(UnhidePreparation preparation);
+    UnhideConfirmResult ConfirmUnhidePlan(UnhidePreparation preparation);
     FormatDialogResult? PromptFormatConfirmation(UsbVolumeInfo volume);
     WipeDialogResult? PromptWipeConfirmation(UsbVolumeInfo volume);
     bool ConfirmInstallUpdate(Version currentVersion, AppUpdateInfo update, bool willUseMsi);

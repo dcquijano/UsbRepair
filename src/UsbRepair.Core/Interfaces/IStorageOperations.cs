@@ -49,4 +49,13 @@ public interface IStorageOperations
         bool useGpt,
         IProgress<string> output,
         CancellationToken ct);
+
+    /// <summary>
+    /// Clears the software read-only attribute on a disk via <c>MSFT_Disk.SetAttributes(IsReadOnly: false)</c>
+    /// and verifies whether the attribute actually cleared (distinguishing software lock from dead hardware flash).
+    /// </summary>
+    Task<StorageOperationResult> ClearDiskReadOnlyAsync(
+        UsbVolumeInfo volume,
+        IProgress<string> output,
+        CancellationToken ct);
 }

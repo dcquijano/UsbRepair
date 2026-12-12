@@ -28,11 +28,38 @@ public interface IUnhideService
 
     /// <summary>
     /// Applies the previously previewed attribute cleanup safely, skipping protected directories.
+    /// Optionally deletes confirmed shortcut-virus <c>.lnk</c> clones flagged in <see cref="UnhidePlan.SuspiciousShortcuts"/>.
     /// </summary>
     Task<UnhideResult> ApplyUnhideAsync(
         UnhidePlan plan,
         IProgress<string> output,
+        CancellationToken ct) => ApplyUnhideAsync(plan, deleteFlaggedShortcuts: false, output, ct);
+
+    Task<UnhideResult> ApplyUnhideAsync(
+        UnhidePlan plan,
+        bool deleteFlaggedShortcuts,
+        IProgress<string> output,
         CancellationToken ct);
+}
+
+public interface IDeviceEjector
+{
+    /// <summary>
+    /// Safely flushes, locks, dismounts, and ejects a USB volume via Win32 storage IOCTLs
+    /// so it can be physically unplugged without data corruption.
+    /// </summary>
+    Task<OperationResult> SafeEjectAsync(
+        UsbVolumeInfo volume,
+        IProgress<string> output,
+        CancellationToken ct);
+}
+
+public interface IAuthenticodeVerifier
+{
+    /// <summary>
+    /// Verifies the Windows Authenticode digital signature of a local file using <c>WinVerifyTrust</c>.
+    /// </summary>
+    AuthenticodeCheckResult VerifyFile(string filePath);
 }
 
 public interface IDiskImager

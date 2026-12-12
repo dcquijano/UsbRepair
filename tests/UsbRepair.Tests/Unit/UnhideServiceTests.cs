@@ -55,10 +55,12 @@ public sealed class UnhideServiceTests : IDisposable
         Assert.Equal(2, plan.SkippedProtectedPaths.Count);
 
         var service = new UnhideService();
-        var applyResult = await service.ApplyUnhideAsync(plan, log, CancellationToken.None);
+        var applyResult = await service.ApplyUnhideAsync(plan, deleteFlaggedShortcuts: true, log, CancellationToken.None);
 
         Assert.Equal(2, applyResult.ModifiedCount);
+        Assert.Equal(1, applyResult.DeletedShortcutsCount);
         Assert.Equal(0, applyResult.FailedCount);
+        Assert.False(File.Exists(Path.Combine(_tempRoot, "Photos.lnk")));
 
         // User items are unhidden
         Assert.Equal((FileAttributes)0, File.GetAttributes(photosDir) & (FileAttributes.Hidden | FileAttributes.System));

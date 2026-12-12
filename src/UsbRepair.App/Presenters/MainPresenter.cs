@@ -136,9 +136,132 @@ public sealed class MainPresenter : IDisposable
             _view.SetVolumes(volumes);
             _logProgress.Report($"[Discovery] Found {volumes.Count} safe USB volume(s).");
             _view.SetStatus(volumes.Count == 0
-                ? "No safe USB drives detected. Insert a USB drive and click Refresh."
+                ? "No safe USB drives detected. Insert a USB drive (auto-detects on plug-in) or click Refresh."
                 : $"Ready. {volumes.Count} USB volume(s) detected.");
         }).ConfigureAwait(true);
+    }
+
+    /// <summary>
+    /// Called by <c>WM_DEVICECHANGE</c> debounce when a USB device is inserted or removed.
+    /// Safely ignored while an operation is actively running.
+    /// </summary>
+    public async Task OnDeviceTopologyChangedAsync()
+    {
+        if (_isBusy)
+        {
+            return;
+        }
+
+        _logProgress.Report("[Auto-Detect] USB device arrival/removal detected — refreshing drive list...");
+        await OnRefreshClickedAsync().ConfigureAwait(true);
+    }
+
+    public async Task OnClearReadOnlyClickedAsync()
+    {
+        var selected = RequireSelectedVolume();
+        if (selected is null || _isBusy)
+        {
+            return;
+        }
+
+        var identity = selected.ToIdentity();
+        await RunGuardedAsync($"Clearing Read-Only attribute on Disk {selected.DiskNumber}...", async ct =>
+        {
+            var result = await _repairService.ClearReadOnlyAttributeAsync(identity, _logProgress, ct).ConfigureAwait(true);
+            if (result.Cancelled)
+            {
+                _view.SetStatus("Clear Read-Only cancelled.");
+                return;
+            }
+
+            _view.SetStatus(result.Message);
+            if (result.Succeeded)
+            {
+                _view.ShowInfo("Read-Only Cleared", result.Message);
+            }
+            else
+            {
+                _view.ShowWarning("Disk Remains Read-Only", result.Message);
+            }
+        }, refreshAfter: true).ConfigureAwait(true);
+    }
+
+    public async Task OnSafeEjectClickedAsync()
+    {
+        var selected = RequireSelectedVolume();
+        if (selected is null || _isBusy)
+        {
+            return;
+        }
+
+        var identity = selected.ToIdentity();
+        await RunGuardedAsync($"Safely ejecting {selected.DriveSelector ?? $"Disk {selected.DiskNumber}"}...", async ct =>
+        {
+            var result = await _repairService.SafeEjectAsync(identity, _logProgress, ct).ConfigureAwait(true);
+            if (result.Cancelled)
+            {
+                _view.SetStatus("Safe eject cancelled.");
+                return;
+            }
+
+            _view.SetStatus(result.Message);
+            if (result.Succeeded)
+            {
+                _view.ShowInfo("Safe to Remove", result.Message);
+            }
+            else
+            {
+                _view.ShowWarning("Safe Eject Blocked", result.Message);
+            }
+        }, refreshAfter: true).ConfigureAwait(true);
+    }
+
+    public void OnExportReportClicked()
+    {
+        var path = _view.PromptExportReportPath();
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return;
+        }
+
+        try
+        {
+            var sb = new System.Text.StringBuilder();
+            var ci = System.Globalization.CultureInfo.InvariantCulture;
+            sb.AppendLine(ci, $"USB Repair Tool v{_currentVersion} — Technician Diagnostic Report");
+            sb.AppendLine(ci, $"Generated: {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}");
+            sb.AppendLine(ci, $"Audit Log: {_repairService.AuditLogPath}");
+            sb.AppendLine(new string('=', 76));
+            sb.AppendLine("Detected USB Volumes:");
+            if (_view.DisplayedVolumes.Count == 0)
+            {
+                sb.AppendLine("  (None)");
+            }
+            else
+            {
+                foreach (var v in _view.DisplayedVolumes)
+                {
+                    sb.AppendLine(ci, $"  - {v.FormatSummary()} | ReadOnly={v.IsReadOnly} | BitLocker={v.BitLockerStatus} | GUID={v.VolumeGuid ?? "(none)"}");
+                }
+            }
+
+            sb.AppendLine(new string('=', 76));
+            sb.AppendLine("Operation Output:");
+            sb.AppendLine(_view.CurrentLogText);
+
+            File.WriteAllText(path, sb.ToString(), System.Text.Encoding.UTF8);
+            _logProgress.Report($"[Report] Exported diagnostic report to '{path}'.");
+            _view.ShowInfo("Report Exported", $"Diagnostic report saved to:\n{path}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _view.ShowError("Export Failed", $"Could not write report: {ex.Message}");
+        }
+    }
+
+    public void OnOpenAuditLogClicked()
+    {
+        _view.OpenAuditLogViewer(_repairService.AuditLogPath);
     }
 
     public async Task OnScanClickedAsync(RepairMode mode = RepairMode.ScanAndFix)
@@ -268,7 +391,8 @@ public sealed class MainPresenter : IDisposable
                 return;
             }
 
-            if (!_view.ConfirmUnhidePlan(prep))
+            var confirm = _view.ConfirmUnhidePlan(prep);
+            if (!confirm.Confirmed)
             {
                 _logProgress.Report("[Unhide] User declined applying attribute changes after preview.");
                 _view.SetStatus("Unhide cancelled after preview.");
@@ -276,7 +400,7 @@ public sealed class MainPresenter : IDisposable
             }
 
             var applyResult = await _repairService
-                .ApplyUnhideAsync(prep.Plan, _logProgress, ct)
+                .ApplyUnhideAsync(prep.Plan, confirm.DeleteFlaggedShortcuts, _logProgress, ct)
                 .ConfigureAwait(true);
 
             if (applyResult.Cancelled)
@@ -412,10 +536,15 @@ public sealed class MainPresenter : IDisposable
             return;
         }
 
+        var resumeExisting = File.Exists(destPath) &&
+                             File.Exists(destPath + ".badsectors.log") &&
+                             _view.ConfirmResumeExistingImage(destPath);
+
         var request = new DiskImageRequest(
             Target: selected.ToIdentity(),
             DestinationImagePath: destPath,
-            ImageWholeDisk: true);
+            ImageWholeDisk: true,
+            ResumeFromExisting: resumeExisting);
 
         var result = await _repairService
             .CreateDiskImageAsync(request, _logProgress, _percentProgress, ct)
