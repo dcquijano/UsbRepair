@@ -329,6 +329,8 @@ internal sealed class FakeMainView : IMainView
     public bool ConfirmUnhideResponse { get; set; }
     public FormatDialogResult? FormatDialogResponse { get; set; }
     public WipeDialogResult? WipeDialogResponse { get; set; }
+    public bool ConfirmInstallUpdateResponse { get; set; }
+    public bool ExitRequested { get; private set; }
 
     public void SetVolumes(IReadOnlyList<UsbVolumeInfo> volumes)
     {
@@ -357,8 +359,55 @@ internal sealed class FakeMainView : IMainView
     public bool ConfirmUnhidePlan(UnhidePreparation preparation) => ConfirmUnhideResponse;
     public FormatDialogResult? PromptFormatConfirmation(UsbVolumeInfo volume) => FormatDialogResponse;
     public WipeDialogResult? PromptWipeConfirmation(UsbVolumeInfo volume) => WipeDialogResponse;
+    public bool ConfirmInstallUpdate(Version currentVersion, AppUpdateInfo update, bool willUseMsi) => ConfirmInstallUpdateResponse;
+    public void RequestApplicationExit() => ExitRequested = true;
 
     public void ShowInfo(string title, string message) => Alerts.Add(("Info", title, message));
     public void ShowWarning(string title, string message) => Alerts.Add(("Warning", title, message));
     public void ShowError(string title, string message) => Alerts.Add(("Error", title, message));
+}
+
+internal sealed class FakeAppUpdater : IAppUpdater
+{
+    public UpdateCheckResult CheckResult { get; set; } = new(
+        Succeeded: true,
+        IsUpdateAvailable: false,
+        CurrentVersion: new Version(1, 1, 0),
+        Update: null,
+        Message: "Up to date (v1.1.0).");
+
+    public UpdateDownloadResult? DownloadResult { get; set; }
+    public List<UpdateLaunchPlan> LaunchedPlans { get; } = [];
+    public int DownloadCallCount { get; private set; }
+
+    public Task<UpdateCheckResult> CheckForUpdatesAsync(Version currentVersion, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        return Task.FromResult(CheckResult);
+    }
+
+    public Task<UpdateDownloadResult> DownloadAndVerifyUpdateAsync(
+        AppUpdateInfo update,
+        bool preferMsi,
+        IProgress<string> output,
+        IProgress<double>? percentProgress,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        DownloadCallCount++;
+        percentProgress?.Report(100.0);
+        var result = DownloadResult ?? new UpdateDownloadResult(
+            Succeeded: true,
+            InstallMode: preferMsi ? UpdateInstallMode.MsiUpgrade : UpdateInstallMode.PortableExecutableReplace,
+            DownloadedFilePath: preferMsi ? @"C:\Temp\UsbRepair-2.0.0-win-x64.msi" : @"C:\Temp\UsbRepair.exe",
+            VerifiedSha256Hex: new string('a', 64),
+            Update: update,
+            Message: "Verified fake update.");
+        return Task.FromResult(result);
+    }
+
+    public UpdateLaunchPlan PrepareInstallLaunch(UpdateDownloadResult downloaded, string currentProcessPath, int currentProcessId) =>
+        new(downloaded.InstallMode, "msiexec.exe", ["/i", downloaded.DownloadedFilePath, "/qb"], "Fake launch plan");
+
+    public void LaunchUpdate(UpdateLaunchPlan plan) => LaunchedPlans.Add(plan);
 }

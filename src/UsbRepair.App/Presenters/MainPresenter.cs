@@ -1,3 +1,5 @@
+using System.Reflection;
+using UsbRepair.Core.Interfaces;
 using UsbRepair.Core.Models;
 using UsbRepair.Core.Services;
 
@@ -11,6 +13,10 @@ public sealed class MainPresenter : IDisposable
 {
     private readonly IMainView _view;
     private readonly RepairService _repairService;
+    private readonly IAppUpdater? _appUpdater;
+    private readonly Version _currentVersion;
+    private readonly Func<string> _currentProcessPathProvider;
+    private readonly Func<int> _currentProcessIdProvider;
     private readonly IProgress<string> _logProgress;
     private readonly IProgress<double> _percentProgress;
 
@@ -21,13 +27,21 @@ public sealed class MainPresenter : IDisposable
         IMainView view,
         RepairService repairService,
         IProgress<string>? logProgress = null,
-        IProgress<double>? percentProgress = null)
+        IProgress<double>? percentProgress = null,
+        IAppUpdater? appUpdater = null,
+        Version? currentVersion = null,
+        Func<string>? currentProcessPathProvider = null,
+        Func<int>? currentProcessIdProvider = null)
     {
         ArgumentNullException.ThrowIfNull(view);
         ArgumentNullException.ThrowIfNull(repairService);
 
         _view = view;
         _repairService = repairService;
+        _appUpdater = appUpdater;
+        _currentVersion = currentVersion ?? ResolveAssemblyVersion();
+        _currentProcessPathProvider = currentProcessPathProvider ?? (() => Environment.ProcessPath ?? string.Empty);
+        _currentProcessIdProvider = currentProcessIdProvider ?? (() => Environment.ProcessId);
         _logProgress = logProgress ?? new Progress<string>(_view.AppendLog);
         _percentProgress = percentProgress ?? new Progress<double>(pct => _view.SetProgress(pct));
     }
@@ -38,6 +52,75 @@ public sealed class MainPresenter : IDisposable
     {
         _view.SetAuditLogPath(_repairService.AuditLogPath);
         await OnRefreshClickedAsync().ConfigureAwait(true);
+
+        if (_appUpdater is not null)
+        {
+            _ = CheckForUpdatesSilentlyAsync();
+        }
+    }
+
+    public async Task OnCheckUpdatesClickedAsync()
+    {
+        if (_isBusy)
+        {
+            return;
+        }
+
+        if (_appUpdater is null)
+        {
+            _view.ShowWarning("Updater Unavailable", "Auto-update service is not configured.");
+            return;
+        }
+
+        await RunGuardedAsync("Checking GitHub Releases for updates...", async ct =>
+        {
+            var check = await _appUpdater.CheckForUpdatesAsync(_currentVersion, ct).ConfigureAwait(true);
+            _logProgress.Report($"[Updater] {check.Message}");
+
+            if (!check.Succeeded)
+            {
+                _view.SetStatus(check.Message);
+                _view.ShowWarning("Update Check Failed", check.Message);
+                return;
+            }
+
+            if (!check.IsUpdateAvailable || check.Update is null)
+            {
+                _view.SetStatus(check.Message);
+                _view.ShowInfo("Up To Date", check.Message);
+                return;
+            }
+
+            var processPath = _currentProcessPathProvider();
+            var preferMsi = GitHubAppUpdater.IsInstalledUnderProgramFiles(processPath) &&
+                            !string.IsNullOrWhiteSpace(check.Update.MsiDownloadUrl);
+
+            if (!_view.ConfirmInstallUpdate(_currentVersion, check.Update, preferMsi))
+            {
+                _logProgress.Report("[Updater] User postponed installing the update.");
+                _view.SetStatus("Update postponed.");
+                return;
+            }
+
+            _view.SetStatus($"Downloading v{check.Update.LatestVersion}...");
+            var download = await _appUpdater
+                .DownloadAndVerifyUpdateAsync(check.Update, preferMsi, _logProgress, _percentProgress, ct)
+                .ConfigureAwait(true);
+
+            if (!download.Succeeded)
+            {
+                _view.SetStatus(download.Message);
+                _view.ShowError("Update Download Failed", download.Message);
+                return;
+            }
+
+            var launchPlan = _appUpdater.PrepareInstallLaunch(download, processPath, _currentProcessIdProvider());
+            _logProgress.Report($"[Updater] {launchPlan.Summary}");
+            _appUpdater.LaunchUpdate(launchPlan);
+
+            _view.SetStatus($"Launching v{check.Update.LatestVersion} updater...");
+            _view.RequestApplicationExit();
+        }, indeterminateProgress: false).ConfigureAwait(true);
     }
 
     public async Task OnRefreshClickedAsync()
@@ -360,6 +443,49 @@ public sealed class MainPresenter : IDisposable
         {
             _view.ShowError("Imaging Failed", result.Message);
         }
+    }
+
+    private async Task CheckForUpdatesSilentlyAsync()
+    {
+        if (_appUpdater is null)
+        {
+            return;
+        }
+
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var check = await _appUpdater.CheckForUpdatesAsync(_currentVersion, cts.Token).ConfigureAwait(true);
+            if (check.Succeeded && check.IsUpdateAvailable && check.Update is not null)
+            {
+                _logProgress.Report(
+                    $"[Updater] New version available: v{check.Update.LatestVersion} (current: v{check.CurrentVersion}). Click 'Check Updates' to download and install.");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Startup update check is best-effort and must never interrupt offline USB recovery.
+        }
+    }
+
+    private static Version ResolveAssemblyVersion()
+    {
+        var info = typeof(MainPresenter).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()
+            ?.InformationalVersion;
+
+        if (GitHubAppUpdater.TryParseSemanticVersion(info, out var parsed))
+        {
+            return parsed;
+        }
+
+        var asmVer = typeof(MainPresenter).Assembly.GetName().Version;
+        return asmVer is not null
+            ? new Version(Math.Max(0, asmVer.Major), Math.Max(0, asmVer.Minor), Math.Max(0, asmVer.Build))
+            : new Version(1, 0, 0);
     }
 
     private UsbVolumeInfo? RequireSelectedVolume()

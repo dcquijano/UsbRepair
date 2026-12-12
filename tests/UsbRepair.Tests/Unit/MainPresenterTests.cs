@@ -16,6 +16,7 @@ public sealed class MainPresenterTests
     private readonly FakeUnhideService _unhideService = new();
     private readonly FakeDiskImager _diskImager = new();
     private readonly FakeAuditLogger _auditLogger = new();
+    private readonly FakeAppUpdater _appUpdater = new();
     private readonly FakeMainView _view = new();
 
     private MainPresenter CreatePresenter()
@@ -34,7 +35,11 @@ public sealed class MainPresenterTests
             _view,
             repairService,
             new SyncProgress<string>(),
-            new SyncProgress<double>());
+            new SyncProgress<double>(),
+            appUpdater: _appUpdater,
+            currentVersion: new Version(1, 1, 0),
+            currentProcessPathProvider: () => @"C:\Program Files\UsbRepair\UsbRepair.exe",
+            currentProcessIdProvider: () => 4242);
     }
 
     [Fact]
@@ -121,5 +126,32 @@ public sealed class MainPresenterTests
 
         Assert.False(presenter.IsBusy);
         Assert.Contains(_auditLogger.Entries, e => e.Outcome == "Cancelled");
+    }
+
+    [Fact]
+    public async Task OnCheckUpdatesClickedAsync_DownloadsLaunchesAndRequestsExitWhenConfirmed()
+    {
+        var update = new AppUpdateInfo(
+            new Version(2, 0, 0),
+            "v2.0.0",
+            "USB Repair Tool v2.0.0",
+            "Release notes",
+            "https://github.com/dcquijano/UsbRepair/releases/tag/v2.0.0",
+            "https://github.com/dcquijano/UsbRepair/releases/download/v2.0.0/UsbRepair-2.0.0-win-x64.msi",
+            "UsbRepair-2.0.0-win-x64.msi",
+            "https://github.com/dcquijano/UsbRepair/releases/download/v2.0.0/UsbRepair.exe",
+            "UsbRepair.exe",
+            "https://github.com/dcquijano/UsbRepair/releases/download/v2.0.0/SHA256SUMS.txt",
+            DateTimeOffset.UtcNow);
+
+        _appUpdater.CheckResult = new UpdateCheckResult(true, true, new Version(1, 1, 0), update, "Update available");
+        _view.ConfirmInstallUpdateResponse = true;
+
+        using var presenter = CreatePresenter();
+        await presenter.OnCheckUpdatesClickedAsync();
+
+        Assert.Equal(1, _appUpdater.DownloadCallCount);
+        Assert.Single(_appUpdater.LaunchedPlans);
+        Assert.True(_view.ExitRequested);
     }
 }

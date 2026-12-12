@@ -21,6 +21,7 @@ internal static class Program
         var safetyGuard = new SafetyGuard(new SafetyGuardOptions());
 
         using var auditLogger = new JsonLinesAuditLogger();
+        using var appUpdater = new GitHubAppUpdater();
         var repairService = new RepairService(
             driveProvider,
             storageOperations,
@@ -32,7 +33,7 @@ internal static class Program
             auditLogger);
 
         using var mainForm = new MainForm();
-        using var presenter = new MainPresenter(mainForm, repairService);
+        using var presenter = new MainPresenter(mainForm, repairService, appUpdater: appUpdater);
         mainForm.AttachPresenter(presenter);
 
         Application.Run(mainForm);

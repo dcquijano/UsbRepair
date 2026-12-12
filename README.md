@@ -11,6 +11,7 @@ A shippable Windows utility for diagnosing, rescuing, cleaning, repairing, and s
 | Action | Risk Level | What It Does | Underlying Mechanism & Safeguards |
 | --- | --- | --- | --- |
 | **Refresh Drives** | Safe (Read-Only) | Lists all eligible USB flash drives, external USB SSDs, and USB HDDs with model, size, serial, bus type, disk #, health, and Volume GUID. | Queries `MSFT_Disk` → `MSFT_Partition` → `MSFT_Volume` where `BusType = 7` (`USB`). Excludes boot, system, internal SATA/NVMe/SCSI, and virtual disks via `SafetyGuard`. |
+| **Check Updates** | Updater (HTTPS + SHA-256) | Checks GitHub Releases for newer versions, previews release notes, downloads, and installs the upgrade. | Enforces GitHub HTTPS host allowlist and verifies downloaded `.msi` / `.exe` against `SHA256SUMS.txt`; uses `msiexec /i` for installed MSI upgrades or PID-waiting swap for portable `.exe`. |
 | **Read-Only Scan** | Safe (Read-Only) | Checks for file-system corruption without writing to the drive. | Invokes `MSFT_Volume.Repair(Scan: true)` (falls back to read-only `chkdsk X:` on FAT32/exFAT). |
 | **Scan & Fix** | Repair (Recommended) | Diagnoses and repairs file-system errors with minimal disruption. | Escalates `MSFT_Volume.Repair`: `Scan` → `SpotFix` → `OfflineScanAndFix`, falling back to `chkdsk X: /f /x` (exit codes `0`/`1`/`2`/`3` interpreted strictly; stdin closed so interactive prompts never hang). |
 | **Deep Scan (`/r`)** | Intensive Write | Scans for bad sectors and attempts readable sector recovery (may take hours). | Prompts a data-safety warning recommending **Create Disk Image** first, then runs `chkdsk X: /r /x` with full process-tree kill on cancel. |
@@ -49,6 +50,7 @@ UsbRepair.sln
 │   │       ├── UnhideService.cs         # Scoped hidden/system attribute preview & apply + shortcut-virus detection
 │   │       ├── RawDiskImager.cs         # Sector-by-sector imaging with bad-sector zero-fill & LBA logging
 │   │       ├── JsonLinesAuditLogger.cs  # Thread-safe append-only JSONL audit log (%ProgramData%\UsbRepair\audit.jsonl)
+│   │       ├── GitHubAppUpdater.cs      # HTTPS + SHA-256 verified GitHub Releases updater (MSI upgrade & portable swap)
 │   │       └── RepairService.cs         # Orchestrates all workflows with pre-flight SafetyGuard re-verification
 │   └── UsbRepair.App/                   # Thin WinForms UI (PerMonitorV2 high DPI, requireAdministrator manifest)
 │       ├── app.manifest                 # Requests UAC Administrator elevation before any window opens
@@ -59,7 +61,8 @@ UsbRepair.sln
 │       └── Views/
 │           ├── MainForm.cs              # Passive UI with tooltips, contextual action hint bar, and live log
 │           ├── FormatConfirmDialog.cs   # High-friction format/wipe confirmation dialog (never AcceptButton)
-│           └── UnhidePreviewDialog.cs   # Defender pre-scan banner, shortcut alerts, and attribute-change preview
+│           ├── UnhidePreviewDialog.cs   # Defender pre-scan banner, shortcut alerts, and attribute-change preview
+│           └── UpdateAvailableDialog.cs # Release notes, version diff, and SHA-256 verified update confirmation
 ├── tests/
 │   └── UsbRepair.Tests/                 # xUnit unit tests (fakes) + elevated hardware-free VHDX integration test
 ├── installer/
@@ -101,7 +104,7 @@ dotnet test UsbRepair.sln --filter "Category=Integration"
 The WiX v5 installer produces a standalone per-machine 64-bit MSI (`UsbRepair-1.0.0-win-x64.msi`) that:
 - Installs `UsbRepair.exe` and `README.md` to `C:\Program Files\UsbRepair\`.
 - Adds Start Menu shortcuts for **USB Repair Tool** and **Uninstall USB Repair Tool** (`msiexec.exe /x [ProductCode]`), plus a toggleable **Desktop Shortcut** feature in Custom Setup.
-- Enforces a **strict one-time installation restriction per PC**: writes a permanent machine marker (`HKLM\SOFTWARE\UsbRepair\InstallConsumed = 1`), disables Modify and Repair (`ARPNOMODIFY=1`, `ARPNOREPAIR=1`), and blocks any future reinstall even after uninstalling (while keeping Uninstall fully functional via Start Menu or Windows Settings → Apps → Installed Apps).
+- Enforces a **strict one-time installation restriction per PC**: writes a permanent machine marker (`HKLM\SOFTWARE\UsbRepair\InstallConsumed = 1`), disables Modify and Repair (`ARPNOMODIFY=1`, `ARPNOREPAIR=1`), allows in-place upgrades (`WIX_UPGRADE_DETECTED`) via the built-in **Check Updates** updater, and blocks fresh reinstalls after uninstalling (while keeping Uninstall fully functional via Start Menu or Windows Settings → Apps → Installed Apps).
 
 ```powershell
 # Publish self-contained single-file UsbRepair.exe + build Windows MSI installer into publish\win-x64\

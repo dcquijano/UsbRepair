@@ -31,6 +31,7 @@ public sealed class MainFormLayoutTests
                 form.ClientSize = size;
                 form.PerformLayout();
 
+                AssertControlInsideForm(form, FindControlByText<Button>(form, "Check Updates")!, size);
                 AssertControlInsideForm(form, FindControlByText<Button>(form, "Refresh Drives")!, size);
                 AssertControlInsideForm(form, FindControlByText<Button>(form, "Clear Log")!, size);
                 AssertControlInsideForm(form, FindControlByText<Button>(form, "Cancel Operation")!, size);

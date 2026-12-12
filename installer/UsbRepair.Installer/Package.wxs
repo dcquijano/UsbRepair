@@ -38,11 +38,14 @@
             Message="USB Repair Tool requires 64-bit Windows 10 or later." />
 
     <!--
-      Strict One-Time Installation Restriction:
+      Strict One-Time Installation Restriction (with In-Place Updater Support):
       Checks for the permanent machine-level registry marker written during the first installation.
       - First install: Installed is false, PREVIOUSLY_INSTALLED is empty -> ALLOWED.
+      - In-place upgrade via built-in Updater (newer version while older version is actively installed):
+        WIX_UPGRADE_DETECTED is true -> ALLOWED (replaces installed version cleanly).
       - Uninstall: Installed is true -> ALLOWED (removes app files/shortcuts while keeping the permanent marker).
-      - Any subsequent install attempt (even after uninstalling): Installed is false and PREVIOUSLY_INSTALLED is set -> BLOCKED.
+      - Any fresh reinstall attempt after uninstalling: Installed is false, WIX_UPGRADE_DETECTED is false,
+        and PREVIOUSLY_INSTALLED is set -> BLOCKED.
     -->
     <Property Id="PREVIOUSLY_INSTALLED" Secure="yes">
       <RegistrySearch Id="FindOneTimeInstallMarker"
@@ -52,8 +55,8 @@
                       Type="raw" />
     </Property>
 
-    <Launch Condition="Installed OR NOT PREVIOUSLY_INSTALLED"
-            Message="USB Repair Tool has already been installed once on this computer. Reinstallation is not permitted under the one-time installation restriction." />
+    <Launch Condition="Installed OR WIX_UPGRADE_DETECTED OR NOT PREVIOUSLY_INSTALLED"
+            Message="USB Repair Tool has already been installed once on this computer. Reinstallation after uninstalling is not permitted under the one-time installation restriction." />
 
     <!--
       Add/Remove Programs (Installed Apps) metadata, embedded icon, and maintenance restrictions.

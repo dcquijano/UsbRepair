@@ -37,6 +37,8 @@ public interface IMainView
     bool ConfirmUnhidePlan(UnhidePreparation preparation);
     FormatDialogResult? PromptFormatConfirmation(UsbVolumeInfo volume);
     WipeDialogResult? PromptWipeConfirmation(UsbVolumeInfo volume);
+    bool ConfirmInstallUpdate(Version currentVersion, AppUpdateInfo update, bool willUseMsi);
+    void RequestApplicationExit();
 
     void ShowInfo(string title, string message);
     void ShowWarning(string title, string message);

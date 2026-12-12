@@ -22,6 +22,7 @@ public sealed class MainForm : Form, IMainView
     private readonly Label _auditPathLabel;
 
     private readonly Button _refreshButton;
+    private readonly Button _checkUpdatesButton;
     private readonly Button _scanFixButton;
     private readonly Button _scanOnlyButton;
     private readonly Button _deepScanButton;
@@ -37,6 +38,7 @@ public sealed class MainForm : Form, IMainView
         "Hover or focus any action button for details. Tip: For failing USB drives with I/O errors, use 'Create Disk Image...' before running write-heavy repairs.";
 
     private MainPresenter? _presenter;
+    private bool _allowSilentExitForUpdate;
 
     public MainForm()
     {
@@ -77,12 +79,13 @@ public sealed class MainForm : Form, IMainView
         var headerPanel = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            ColumnCount = 3,
+            ColumnCount = 4,
             RowCount = 1,
             AutoSize = true,
             Margin = new Padding(0, 0, 0, 8),
         };
         headerPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        headerPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         headerPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         headerPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
@@ -105,13 +108,25 @@ public sealed class MainForm : Form, IMainView
             Font = new Font(Font, FontStyle.Bold),
             AutoSize = true,
             Anchor = AnchorStyles.Right,
-            Padding = new Padding(8, 4, 12, 0),
+            Padding = new Padding(8, 4, 10, 0),
         };
+
+        _checkUpdatesButton = new Button
+        {
+            Text = "Check Updates",
+            Width = 115,
+            Height = 30,
+            Margin = new Padding(0, 0, 6, 0),
+        };
+        _checkUpdatesButton.Click += async (_, _) => await InvokePresenterAsync(p => p.OnCheckUpdatesClickedAsync()).ConfigureAwait(true);
+        AttachDescription(
+            _checkUpdatesButton,
+            "[Updater] Checks GitHub Releases for a newer version of USB Repair Tool, verifies its SHA-256 checksum against SHA256SUMS.txt, and installs the upgrade.");
 
         _refreshButton = new Button
         {
             Text = "Refresh Drives",
-            Width = 120,
+            Width = 115,
             Height = 30,
         };
         _refreshButton.Click += async (_, _) => await InvokePresenterAsync(p => p.OnRefreshClickedAsync()).ConfigureAwait(true);
@@ -121,7 +136,8 @@ public sealed class MainForm : Form, IMainView
 
         headerPanel.Controls.Add(titleLabel, 0, 0);
         headerPanel.Controls.Add(adminBadge, 1, 0);
-        headerPanel.Controls.Add(_refreshButton, 2, 0);
+        headerPanel.Controls.Add(_checkUpdatesButton, 2, 0);
+        headerPanel.Controls.Add(_refreshButton, 3, 0);
         mainLayout.Controls.Add(headerPanel, 0, 0);
 
         // Row 1: Drives ListView
@@ -435,6 +451,7 @@ public sealed class MainForm : Form, IMainView
     {
         _statusLabel.Text = statusText;
         _drivesListView.Enabled = !isBusy;
+        _checkUpdatesButton.Enabled = !isBusy;
         _refreshButton.Enabled = !isBusy;
         _scanFixButton.Enabled = !isBusy;
         _scanOnlyButton.Enabled = !isBusy;
@@ -551,6 +568,18 @@ public sealed class MainForm : Form, IMainView
         return dialog.ShowDialog(this) == DialogResult.OK ? dialog.WipeResult : null;
     }
 
+    public bool ConfirmInstallUpdate(Version currentVersion, AppUpdateInfo update, bool willUseMsi)
+    {
+        using var dialog = new UpdateAvailableDialog(currentVersion, update, willUseMsi);
+        return dialog.ShowDialog(this) == DialogResult.OK;
+    }
+
+    public void RequestApplicationExit()
+    {
+        _allowSilentExitForUpdate = true;
+        Close();
+    }
+
     public void ShowInfo(string title, string message) =>
         MessageBox.Show(this, message, title, MessageBoxButtons.OK, MessageBoxIcon.Information);
 
@@ -653,6 +682,11 @@ public sealed class MainForm : Form, IMainView
 
     private void OnMainFormClosing(object? sender, FormClosingEventArgs e)
     {
+        if (_allowSilentExitForUpdate)
+        {
+            return;
+        }
+
         if (_presenter?.IsBusy == true)
         {
             var confirm = MessageBox.Show(

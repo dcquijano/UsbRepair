@@ -4,6 +4,26 @@ All notable changes to **USB Repair Tool** (developed by **Darius Q. Cumpio**) a
 
 The format follows [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-12
+
+### USB Repair Tool v1.1.0 — Built-In Verified Auto-Updater
+
+Feature release adding a built-in GitHub Releases updater with mandatory SHA-256 integrity verification and seamless MSI/portable upgrades.
+
+#### Added
+- **Built-In Updater (`Check Updates` + Startup Check)**: Queries `https://api.github.com/repos/dcquijano/UsbRepair/releases/latest` over HTTPS, compares semantic versions against the running app, and notifies non-intrusively in the log when a newer version is available.
+- **Cryptographic SHA-256 Verification (`GitHubAppUpdater`)**: Enforces a strict GitHub HTTPS host allowlist and verifies every downloaded `.msi` / `.exe` against `SHA256SUMS.txt` before launch (automatically deleting any tampered or unverified payload).
+- **Update Confirmation Dialog (`UpdateAvailableDialog`)**: Shows installed vs. latest version, release title, update method (`MSI In-Place Upgrade` vs. `Portable Self-Update`), security guarantee, and scrollable release notes.
+- **Dual Update Modes**: Automatically runs `msiexec.exe /i "<msi>" /qb` for Program Files MSI installations and a safe PID-waiting swap script (with `.bak` rollback) for portable `UsbRepair.exe` launches.
+- **In-Place MSI Upgrade Support**: Updated `Package.wxs` launch condition (`Installed OR WIX_UPGRADE_DETECTED OR NOT PREVIOUSLY_INSTALLED`) so active installations upgrade cleanly via the built-in updater while post-uninstall reinstalls remain strictly blocked.
+
+#### Downloads
+- **`UsbRepair-1.1.0-win-x64.msi`** — Windows 10/11 (64-bit) MSI installer.
+- **`UsbRepair.exe`** — Portable self-contained single-file 64-bit Windows executable.
+- **`SHA256SUMS.txt`** — SHA-256 checksums for verifying download integrity.
+
+**Developed by Darius Q. Cumpio**
+
 ## [1.0.1] - 2026-12-12
 
 ### USB Repair Tool v1.0.1 — UI Layout Clipping & Tooltip Fix
