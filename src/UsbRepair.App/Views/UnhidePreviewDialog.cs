@@ -31,6 +31,7 @@ public sealed class UnhidePreviewDialog : Form
             ColumnCount = 1,
             RowCount = 6,
         };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));

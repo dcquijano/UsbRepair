@@ -64,6 +64,7 @@ public sealed class MainForm : Form, IMainView
             ColumnCount = 1,
             RowCount = 7,
         };
+        mainLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         mainLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // Header
         mainLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 36));  // USB Drive list
         mainLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // Selected Drive identity bar
@@ -89,8 +90,11 @@ public sealed class MainForm : Form, IMainView
         {
             Text = "USB Storage Devices (Detected by BusType = USB; Boot/System Disks Excluded)",
             Font = new Font(Font, FontStyle.Bold),
-            AutoSize = true,
-            Anchor = AnchorStyles.Left,
+            Dock = DockStyle.Fill,
+            AutoSize = false,
+            AutoEllipsis = true,
+            Height = 28,
+            TextAlign = ContentAlignment.MiddleLeft,
         };
 
         var elevated = IsRunningAsAdministrator();
@@ -143,12 +147,15 @@ public sealed class MainForm : Form, IMainView
         _drivesListView.SelectedIndexChanged += (_, _) => UpdateSelectionDetails();
         mainLayout.Controls.Add(_drivesListView, 0, 1);
 
-        // Row 2: Selected drive identity summary
+        // Row 2: Selected drive identity summary (fixed height + AutoEllipsis so long GUIDs never widen layout)
         _detailsLabel = new Label
         {
             Dock = DockStyle.Fill,
-            AutoSize = true,
-            Padding = new Padding(6, 5, 6, 5),
+            AutoSize = false,
+            AutoEllipsis = true,
+            Height = 28,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Padding = new Padding(6, 0, 6, 0),
             Margin = new Padding(0, 6, 0, 6),
             BackColor = SystemColors.ControlLight,
             Text = "Select a USB volume to view verified hardware identity.",
@@ -160,6 +167,7 @@ public sealed class MainForm : Form, IMainView
         {
             Dock = DockStyle.Fill,
             AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             WrapContents = true,
             Margin = new Padding(0, 2, 0, 8),
         };
@@ -222,12 +230,14 @@ public sealed class MainForm : Form, IMainView
         ]);
         mainLayout.Controls.Add(actionBar, 0, 3);
 
-        // Row 4: Contextual action description bar
+        // Row 4: Contextual action description bar (fixed 2-line height, wraps cleanly inside form width without pushing layout)
         _actionDescriptionLabel = new Label
         {
             Dock = DockStyle.Fill,
-            AutoSize = true,
-            Padding = new Padding(8, 5, 8, 5),
+            AutoSize = false,
+            Height = 44,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Padding = new Padding(8, 4, 8, 4),
             Margin = new Padding(0, 0, 0, 8),
             BackColor = SystemColors.Info,
             ForeColor = SystemColors.InfoText,
@@ -316,11 +326,14 @@ public sealed class MainForm : Form, IMainView
         _auditPathLabel = new Label
         {
             Text = "Audit log: (initializing)",
-            AutoSize = true,
+            Dock = DockStyle.Fill,
+            AutoSize = false,
+            AutoEllipsis = true,
+            Height = 20,
+            TextAlign = ContentAlignment.MiddleLeft,
             ForeColor = SystemColors.GrayText,
             Font = new Font(Font.FontFamily, 8.5f),
-            Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 4, 0, 0),
+            Margin = new Padding(0, 2, 8, 0),
         };
 
         var creditLabel = new Label
@@ -330,18 +343,29 @@ public sealed class MainForm : Form, IMainView
             ForeColor = SystemColors.ControlDarkDark,
             Font = new Font(Font.FontFamily, 8.5f, FontStyle.Italic),
             Anchor = AnchorStyles.Right,
-            Margin = new Padding(8, 4, 0, 0),
+            Margin = new Padding(8, 2, 0, 0),
         };
-        _toolTip.SetToolTip(creditLabel, $"USB Repair Tool v{appVersion} — Developed by Darius Q. Cumpio (https://github.com/dcquijano/UsbRepair)");
+        _toolTip.SetToolTip(creditLabel, $"USB Repair Tool v{appVersion}\nDeveloped by Darius Q. Cumpio\nhttps://github.com/dcquijano/UsbRepair");
+
+        var metaRow = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            AutoSize = true,
+            Margin = new Padding(0, 4, 0, 0),
+        };
+        metaRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        metaRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        metaRow.Controls.Add(_auditPathLabel, 0, 0);
+        metaRow.Controls.Add(creditLabel, 1, 0);
 
         footer.Controls.Add(_statusLabel, 0, 0);
         footer.Controls.Add(_progressBar, 1, 0);
         footer.Controls.Add(_clearLogButton, 2, 0);
         footer.Controls.Add(_cancelButton, 3, 0);
-        footer.Controls.Add(_auditPathLabel, 0, 1);
-        footer.SetColumnSpan(_auditPathLabel, 2);
-        footer.Controls.Add(creditLabel, 2, 1);
-        footer.SetColumnSpan(creditLabel, 2);
+        footer.Controls.Add(metaRow, 0, 1);
+        footer.SetColumnSpan(metaRow, 4);
         mainLayout.Controls.Add(footer, 0, 6);
 
         Controls.Add(mainLayout);
@@ -554,16 +578,57 @@ public sealed class MainForm : Form, IMainView
             Margin = new Padding(0, 0, 6, 4),
         };
         btn.Click += async (_, _) => await onClick().ConfigureAwait(true);
-        AttachDescription(btn, description);
+        // Show full wrapped description in the dedicated contextual hint bar below the toolbar
+        // without spawning a wide popup tooltip directly on top of the description bar.
+        AttachDescription(btn, description, attachPopupTooltip: false);
         return btn;
     }
 
-    private void AttachDescription(Control control, string description)
+    private void AttachDescription(Control control, string description, bool attachPopupTooltip = true)
     {
-        _toolTip.SetToolTip(control, description);
+        if (attachPopupTooltip)
+        {
+            _toolTip.SetToolTip(control, WrapTooltipText(description, maxLineLength: 62));
+        }
+
         control.MouseEnter += (_, _) => _actionDescriptionLabel.Text = description;
         control.Enter += (_, _) => _actionDescriptionLabel.Text = description;
         control.MouseLeave += (_, _) => _actionDescriptionLabel.Text = DefaultActionHint;
+    }
+
+    private static string WrapTooltipText(string text, int maxLineLength)
+    {
+        if (string.IsNullOrWhiteSpace(text) || text.Length <= maxLineLength)
+        {
+            return text;
+        }
+
+        var words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var lines = new List<string>();
+        var current = new System.Text.StringBuilder();
+
+        foreach (var word in words)
+        {
+            if (current.Length > 0 && current.Length + 1 + word.Length > maxLineLength)
+            {
+                lines.Add(current.ToString());
+                current.Clear();
+            }
+
+            if (current.Length > 0)
+            {
+                current.Append(' ');
+            }
+
+            current.Append(word);
+        }
+
+        if (current.Length > 0)
+        {
+            lines.Add(current.ToString());
+        }
+
+        return string.Join(Environment.NewLine, lines);
     }
 
     protected override void Dispose(bool disposing)

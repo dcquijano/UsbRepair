@@ -4,6 +4,25 @@ All notable changes to **USB Repair Tool** (developed by **Darius Q. Cumpio**) a
 
 The format follows [Semantic Versioning](https://semver.org/).
 
+## [1.0.1] - 2026-12-12
+
+### USB Repair Tool v1.0.1 — UI Layout Clipping & Tooltip Fix
+
+Patch release fixing right-edge window clipping and overlapping button tooltips reported on Windows high-DPI displays.
+
+#### Fixed
+- **Prevented Horizontal Layout Overflow**: Explicitly constrained the main `TableLayoutPanel` column to `100%` width and gave the contextual action description bar (`Height = 44`), selected-drive identity bar, and header title fixed heights with word wrapping / ellipsis so hovering long button descriptions never pushes `Refresh Drives`, `Cancel Operation`, or the footer credit off the right edge of the window.
+- **Removed Obstructing Tooltips Over the Description Bar**: Action toolbar buttons now update the dedicated wrapped description bar directly below the toolbar without spawning a wide single-line popup tooltip on top of it; remaining tooltips wrap cleanly at 62 characters per line.
+- **Fixed Footer Credit Alignment**: Placed the audit log path and `v1.0.1 · Developed by Darius Q. Cumpio` into a dedicated `100%` / `AutoSize` sub-row so the author credit never clips at any supported window width.
+- **Added WinForms Layout Regression Test**: Added `MainFormLayoutTests` verifying all right-edge controls remain inside `ClientSize` at both default (`1080×740`) and minimum (`920×640`) window sizes.
+
+#### Downloads
+- **`UsbRepair-1.0.1-win-x64.msi`** — Windows 10/11 (64-bit) MSI installer.
+- **`UsbRepair.exe`** — Portable self-contained single-file 64-bit Windows executable.
+- **`SHA256SUMS.txt`** — SHA-256 checksums for verifying download integrity.
+
+**Developed by Darius Q. Cumpio**
+
 ## [1.0.0] - 2026-12-12
 
 ### USB Repair Tool v1.0.0 — Safe Windows Storage API Diagnostics, Rescue Imaging & MSI Installer
