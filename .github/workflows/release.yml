@@ -1,0 +1,150 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without leading v (e.g. 1.0.0)'
+        required: true
+        default: '1.0.0'
+      prerelease:
+        description: 'Mark GitHub Release as prerelease'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release version and tag
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $ver = "${{ inputs.version }}".Trim().TrimStart('v')
+            $tag = "v$ver"
+          } else {
+            $tag = "${{ github.ref_name }}"
+            $ver = $tag.TrimStart('v')
+          }
+
+          if ($ver -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Version '$ver' must match semantic version MAJOR.MINOR.PATCH (e.g. 1.0.0)."
+          }
+
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Resolved release tag=$tag version=$ver"
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore UsbRepair.sln
+
+      - name: Build solution (Release, versioned)
+        run: >
+          dotnet build UsbRepair.sln
+          -c Release
+          --no-restore
+          -p:Version=${{ steps.meta.outputs.version }}
+          -p:AssemblyVersion=${{ steps.meta.outputs.version }}.0
+          -p:FileVersion=${{ steps.meta.outputs.version }}.0
+
+      - name: Run unit tests
+        run: dotnet test UsbRepair.sln -c Release --no-build --filter "Category!=Integration"
+
+      - name: Run elevated VHDX integration tests
+        run: dotnet test UsbRepair.sln -c Release --no-build --filter "Category=Integration"
+
+      - name: Publish self-contained binary and build MSI installer
+        shell: pwsh
+        run: |
+          .\scripts\publish-and-sign.ps1 `
+            -Configuration Release `
+            -Version "${{ steps.meta.outputs.version }}"
+
+      - name: Extract release notes and title from CHANGELOG.md
+        id: notes
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $changelog = Get-Content -Raw -Encoding UTF8 CHANGELOG.md
+          $escapedVer = [regex]::Escape($ver)
+          $pattern = "(?ms)^## \[$escapedVer\][^\r\n]*\r?\n(.*?)(?=^## \[|\z)"
+          $match = [regex]::Match($changelog, $pattern)
+
+          $title = "USB Repair Tool $tag"
+          $body = ""
+
+          if ($match.Success) {
+            $section = $match.Groups[1].Value.Trim()
+            $headingMatch = [regex]::Match($section, "(?m)^###\s+(.+)$")
+            if ($headingMatch.Success) {
+              $title = $headingMatch.Groups[1].Value.Trim()
+            }
+            $body = $section
+          } else {
+            $body = "## USB Repair Tool $tag`n`nRelease $tag built from commit ``${{ github.sha }}``.`n`nDeveloped by Darius Q. Cumpio."
+          }
+
+          $checksums = Get-Content -Raw "publish/win-x64/SHA256SUMS.txt"
+          $body += "`n`n### SHA-256 Checksums`n``````text`n$($checksums.Trim())`n``````"
+
+          $notesPath = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          Set-Content -Path $notesPath -Value $body -Encoding UTF8
+
+          "title=$title" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "notes_file=$notesPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Release title: $title"
+
+      - name: Create or update GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $ver = "${{ steps.meta.outputs.version }}"
+          $title = "${{ steps.notes.outputs.title }}"
+          $notesFile = "${{ steps.notes.outputs.notes_file }}"
+          $msiPath = "publish/win-x64/UsbRepair-$ver-win-x64.msi"
+          $exePath = "publish/win-x64/UsbRepair.exe"
+          $sumsPath = "publish/win-x64/SHA256SUMS.txt"
+
+          $exists = $false
+          try {
+            gh release view $tag *> $null
+            if ($LASTEXITCODE -eq 0) { $exists = $true }
+          } catch {
+            $exists = $false
+          }
+
+          if ($exists) {
+            Write-Host "Updating existing GitHub Release $tag..."
+            gh release edit $tag --title $title --notes-file $notesFile
+            gh release upload $tag $msiPath $exePath $sumsPath --clobber
+          } else {
+            Write-Host "Creating GitHub Release $tag..."
+            $createArgs = @('release', 'create', $tag, $msiPath, $exePath, $sumsPath, '--title', $title, '--notes-file', $notesFile)
+            if ("${{ inputs.prerelease }}" -eq "true") {
+              $createArgs += '--prerelease'
+            }
+            & gh @createArgs
+          }
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "GitHub Release creation/update failed with exit code $LASTEXITCODE."
+          }

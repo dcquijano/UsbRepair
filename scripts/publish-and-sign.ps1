@@ -11,6 +11,7 @@
 param(
     [string]$Configuration = 'Release',
     [string]$Runtime = 'win-x64',
+    [string]$Version = '',
     [string]$OutputDir = '',
     [switch]$SkipInstaller,
     [string]$CertThumbprint = '',
@@ -25,6 +26,15 @@ if ([string]::IsNullOrWhiteSpace($OutputDir)) {
 }
 $projectPath = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\src\UsbRepair.App\UsbRepair.App.csproj'))
 $installerPath = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\installer\UsbRepair.Installer\UsbRepair.Installer.wixproj'))
+$versionArgs = @()
+if (-not [string]::IsNullOrWhiteSpace($Version)) {
+    $cleanVer = $Version.Trim().TrimStart('v')
+    $versionArgs = @(
+        "-p:Version=$cleanVer",
+        "-p:AssemblyVersion=$cleanVer.0",
+        "-p:FileVersion=$cleanVer.0"
+    )
+}
 
 function Invoke-CodeSign([string]$filePath, [string]$signtoolPath) {
     $signArgs = @('sign', '/fd', 'SHA256', '/tr', $TimestampUrl, '/td', 'SHA256')
@@ -79,6 +89,7 @@ dotnet publish $projectPath `
     --self-contained true `
     -p:PublishSingleFile=true `
     -p:PublishTrimmed=false `
+    @versionArgs `
     -o $OutputDir
 
 if ($LASTEXITCODE -ne 0) {
@@ -102,19 +113,16 @@ if (-not $SkipInstaller) {
     dotnet build $installerPath `
         -c $Configuration `
         -p:SkipAppPublish=true `
-        -p:PublishedAppDir="$OutputDir"
+        -p:PublishedAppDir="$OutputDir" `
+        @versionArgs
 
     if ($LASTEXITCODE -ne 0) {
         throw "MSI installer build failed with exit code $LASTEXITCODE."
     }
 
-    $msiSource = Get-ChildItem (Join-Path $PSScriptRoot "..\installer\UsbRepair.Installer\bin\x64\$Configuration") -Filter '*.msi' -ErrorAction SilentlyContinue |
+    $msiSource = Get-ChildItem (Join-Path $PSScriptRoot "..\installer\UsbRepair.Installer\bin") -Recurse -Filter '*.msi' -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending |
         Select-Object -First 1
-
-    if (-not $msiSource) {
-        $msiSource = Get-ChildItem (Join-Path $PSScriptRoot "..\installer\UsbRepair.Installer\bin\$Configuration") -Recurse -Filter '*.msi' -ErrorAction SilentlyContinue |
-            Select-Object -First 1
-    }
 
     if (-not $msiSource) {
         throw "Expected .msi output was not found after WiX build."
@@ -128,6 +136,20 @@ if (-not $SkipInstaller) {
         Invoke-CodeSign -filePath $msiDest -signtoolPath $signtool
     }
 }
+
+# Generate SHA256SUMS.txt for release artifacts
+$checksumTargets = @($exePath)
+if (-not $SkipInstaller -and $msiDest -and (Test-Path $msiDest)) {
+    $checksumTargets = @($msiDest, $exePath)
+}
+
+$sumsLines = foreach ($artifact in $checksumTargets) {
+    $hash = (Get-FileHash -Path $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$hash  $(Split-Path -Leaf $artifact)"
+}
+$sumsPath = Join-Path $OutputDir 'SHA256SUMS.txt'
+Set-Content -Path $sumsPath -Value $sumsLines -Encoding ASCII
+Write-Host "Checksums: $sumsPath"
 
 if (-not $shouldSign) {
     Write-Warning "Outputs are unsigned. Unsigned admin tools/installers trigger SmartScreen/AV warnings. Pass -CertThumbprint or -PfxPath to sign."

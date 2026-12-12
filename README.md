@@ -112,7 +112,13 @@ dotnet build installer\UsbRepair.Installer\UsbRepair.Installer.wixproj -c Releas
 
 # Publish, build MSI, and SHA-256 code-sign both UsbRepair.exe and the .msi via signtool.exe
 .\scripts\publish-and-sign.ps1 -CertThumbprint "<YOUR_CERT_SHA1>"
+
+# Publish a new versioned GitHub Release automatically via tag push (runs .github/workflows/release.yml)
+git tag -a v1.0.0 -m "USB Repair Tool v1.0.0"
+git push origin v1.0.0
 ```
+
+See [CHANGELOG.md](CHANGELOG.md) for version history and release notes.
 
 ---
 

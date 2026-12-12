@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Security.Principal;
 using UsbRepair.App.Presenters;
 using UsbRepair.Core.Models;
@@ -39,7 +40,8 @@ public sealed class MainForm : Form, IMainView
 
     public MainForm()
     {
-        Text = "USB Repair Tool — Storage API Diagnostics & Recovery";
+        var appVersion = GetAppDisplayVersion();
+        Text = $"USB Repair Tool v{appVersion} — Storage API Diagnostics & Recovery";
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(1080, 740);
@@ -323,14 +325,14 @@ public sealed class MainForm : Form, IMainView
 
         var creditLabel = new Label
         {
-            Text = "Developed by Darius Q. Cumpio",
+            Text = $"v{appVersion} · Developed by Darius Q. Cumpio",
             AutoSize = true,
             ForeColor = SystemColors.ControlDarkDark,
             Font = new Font(Font.FontFamily, 8.5f, FontStyle.Italic),
             Anchor = AnchorStyles.Right,
             Margin = new Padding(8, 4, 0, 0),
         };
-        _toolTip.SetToolTip(creditLabel, "USB Repair Tool — Developed by Darius Q. Cumpio (https://github.com/dcquijano/UsbRepair)");
+        _toolTip.SetToolTip(creditLabel, $"USB Repair Tool v{appVersion} — Developed by Darius Q. Cumpio (https://github.com/dcquijano/UsbRepair)");
 
         footer.Controls.Add(_statusLabel, 0, 0);
         footer.Controls.Add(_progressBar, 1, 0);
@@ -618,6 +620,22 @@ public sealed class MainForm : Form, IMainView
         catch (Exception ex) when (ex is IOException or ArgumentException or System.ComponentModel.Win32Exception)
         {
         }
+    }
+
+    private static string GetAppDisplayVersion()
+    {
+        var infoVersion = typeof(MainForm).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()
+            ?.InformationalVersion;
+
+        if (!string.IsNullOrWhiteSpace(infoVersion))
+        {
+            var plusIdx = infoVersion.IndexOf('+', StringComparison.Ordinal);
+            return plusIdx > 0 ? infoVersion[..plusIdx] : infoVersion;
+        }
+
+        var version = typeof(MainForm).Assembly.GetName().Version;
+        return version is not null ? $"{version.Major}.{version.Minor}.{version.Build}" : "1.0.0";
     }
 
     private static bool IsRunningAsAdministrator()
