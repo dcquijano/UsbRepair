@@ -1,0 +1,134 @@
+<#
+.SYNOPSIS
+    Publishes UsbRepair as a self-contained single-file win-x64 executable (PublishTrimmed=false),
+    builds the Windows MSI installer via WiX SDK, and optionally code-signs both the .exe and .msi.
+.EXAMPLE
+    .\scripts\publish-and-sign.ps1
+.EXAMPLE
+    .\scripts\publish-and-sign.ps1 -CertThumbprint "ABCDEF1234..." -TimestampUrl "http://timestamp.digicert.com"
+#>
+[CmdletBinding()]
+param(
+    [string]$Configuration = 'Release',
+    [string]$Runtime = 'win-x64',
+    [string]$OutputDir = '',
+    [switch]$SkipInstaller,
+    [string]$CertThumbprint = '',
+    [string]$PfxPath = '',
+    [string]$PfxPassword = '',
+    [string]$TimestampUrl = 'http://timestamp.digicert.com'
+)
+
+$ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($OutputDir)) {
+    $OutputDir = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\publish\win-x64'))
+}
+$projectPath = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\src\UsbRepair.App\UsbRepair.App.csproj'))
+$installerPath = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\installer\UsbRepair.Installer\UsbRepair.Installer.wixproj'))
+
+function Invoke-CodeSign([string]$filePath, [string]$signtoolPath) {
+    $signArgs = @('sign', '/fd', 'SHA256', '/tr', $TimestampUrl, '/td', 'SHA256')
+    if (-not [string]::IsNullOrWhiteSpace($CertThumbprint)) {
+        $signArgs += @('/sha1', $CertThumbprint)
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($PfxPath)) {
+        $signArgs += @('/f', $PfxPath)
+        if (-not [string]::IsNullOrWhiteSpace($PfxPassword)) {
+            $signArgs += @('/p', $PfxPassword)
+        }
+    }
+
+    $signArgs += $filePath
+
+    Write-Host "Signing $filePath..."
+    & $signtoolPath @signArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "signtool failed for '$filePath' with exit code $LASTEXITCODE."
+    }
+
+    & $signtoolPath verify /pa /v $filePath
+    if ($LASTEXITCODE -ne 0) {
+        throw "Signature verification failed for '$filePath'."
+    }
+}
+
+$shouldSign = (-not [string]::IsNullOrWhiteSpace($CertThumbprint)) -or (-not [string]::IsNullOrWhiteSpace($PfxPath))
+$signtool = $null
+
+if ($shouldSign) {
+    $signtool = Get-Command signtool.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+    if (-not $signtool) {
+        $sdkRoot = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
+        if (Test-Path $sdkRoot) {
+            $signtool = Get-ChildItem $sdkRoot -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match '\\x64\\' } |
+                Sort-Object FullName -Descending |
+                Select-Object -First 1 -ExpandProperty FullName
+        }
+    }
+
+    if (-not $signtool) {
+        throw "signtool.exe not found. Install the Windows 10/11 SDK Signing Tools."
+    }
+}
+
+Write-Host "Publishing $projectPath ($Configuration, $Runtime, single-file, self-contained, untrimmed)..."
+dotnet publish $projectPath `
+    -c $Configuration `
+    -r $Runtime `
+    --self-contained true `
+    -p:PublishSingleFile=true `
+    -p:PublishTrimmed=false `
+    -o $OutputDir
+
+if ($LASTEXITCODE -ne 0) {
+    throw "dotnet publish failed with exit code $LASTEXITCODE."
+}
+
+$exePath = Join-Path $OutputDir 'UsbRepair.exe'
+if (-not (Test-Path $exePath)) {
+    throw "Expected published binary not found at '$exePath'."
+}
+
+Write-Host "Published: $exePath ($([math]::Round((Get-Item $exePath).Length / 1MB, 2)) MB)"
+
+# Sign the executable BEFORE embedding it inside the MSI so the installed binary is signed too!
+if ($shouldSign) {
+    Invoke-CodeSign -filePath $exePath -signtoolPath $signtool
+}
+
+if (-not $SkipInstaller) {
+    Write-Host "Building MSI installer ($installerPath)..."
+    dotnet build $installerPath `
+        -c $Configuration `
+        -p:SkipAppPublish=true `
+        -p:PublishedAppDir="$OutputDir"
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "MSI installer build failed with exit code $LASTEXITCODE."
+    }
+
+    $msiSource = Get-ChildItem (Join-Path $PSScriptRoot "..\installer\UsbRepair.Installer\bin\x64\$Configuration") -Filter '*.msi' -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+
+    if (-not $msiSource) {
+        $msiSource = Get-ChildItem (Join-Path $PSScriptRoot "..\installer\UsbRepair.Installer\bin\$Configuration") -Recurse -Filter '*.msi' -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+    }
+
+    if (-not $msiSource) {
+        throw "Expected .msi output was not found after WiX build."
+    }
+
+    $msiDest = Join-Path $OutputDir $msiSource.Name
+    Copy-Item -Path $msiSource.FullName -Destination $msiDest -Force
+    Write-Host "Installer: $msiDest ($([math]::Round((Get-Item $msiDest).Length / 1MB, 2)) MB)"
+
+    if ($shouldSign) {
+        Invoke-CodeSign -filePath $msiDest -signtoolPath $signtool
+    }
+}
+
+if (-not $shouldSign) {
+    Write-Warning "Outputs are unsigned. Unsigned admin tools/installers trigger SmartScreen/AV warnings. Pass -CertThumbprint or -PfxPath to sign."
+}

@@ -1,0 +1,425 @@
+using UsbRepair.Core.Models;
+using UsbRepair.Core.Services;
+
+namespace UsbRepair.App.Presenters;
+
+/// <summary>
+/// Thin, testable MVP presenter orchestrating all UI actions asynchronously without DoEvents.
+/// Uses <see cref="IProgress{T}"/> and <see cref="CancellationTokenSource"/> for responsive progress and cancellation.
+/// </summary>
+public sealed class MainPresenter : IDisposable
+{
+    private readonly IMainView _view;
+    private readonly RepairService _repairService;
+    private readonly IProgress<string> _logProgress;
+    private readonly IProgress<double> _percentProgress;
+
+    private CancellationTokenSource? _activeOperationCts;
+    private bool _isBusy;
+
+    public MainPresenter(
+        IMainView view,
+        RepairService repairService,
+        IProgress<string>? logProgress = null,
+        IProgress<double>? percentProgress = null)
+    {
+        ArgumentNullException.ThrowIfNull(view);
+        ArgumentNullException.ThrowIfNull(repairService);
+
+        _view = view;
+        _repairService = repairService;
+        _logProgress = logProgress ?? new Progress<string>(_view.AppendLog);
+        _percentProgress = percentProgress ?? new Progress<double>(pct => _view.SetProgress(pct));
+    }
+
+    public bool IsBusy => _isBusy;
+
+    public async Task OnLoadAsync()
+    {
+        _view.SetAuditLogPath(_repairService.AuditLogPath);
+        await OnRefreshClickedAsync().ConfigureAwait(true);
+    }
+
+    public async Task OnRefreshClickedAsync()
+    {
+        if (_isBusy)
+        {
+            return;
+        }
+
+        await RunGuardedAsync("Enumerating USB drives via Windows Storage API...", async ct =>
+        {
+            var volumes = await _repairService.ListSafeUsbVolumesAsync(ct).ConfigureAwait(true);
+            _view.SetVolumes(volumes);
+            _logProgress.Report($"[Discovery] Found {volumes.Count} safe USB volume(s).");
+            _view.SetStatus(volumes.Count == 0
+                ? "No safe USB drives detected. Insert a USB drive and click Refresh."
+                : $"Ready. {volumes.Count} USB volume(s) detected.");
+        }).ConfigureAwait(true);
+    }
+
+    public async Task OnScanClickedAsync(RepairMode mode = RepairMode.ScanAndFix)
+    {
+        var selected = RequireSelectedVolume();
+        if (selected is null || _isBusy)
+        {
+            return;
+        }
+
+        if (mode == RepairMode.DeepBadSectorRecovery)
+        {
+            if (!_view.ConfirmDeepBadSectorRecovery(selected))
+            {
+                _logProgress.Report("[Repair] Deep bad-sector scan cancelled by user before starting.");
+                return;
+            }
+        }
+
+        var identity = selected.ToIdentity();
+        await RunGuardedAsync($"Running {mode} on {selected.DriveSelector ?? $"Disk {selected.DiskNumber}"}...", async ct =>
+        {
+            var result = await _repairService.RepairVolumeAsync(identity, mode, _logProgress, ct).ConfigureAwait(true);
+            if (result.Cancelled)
+            {
+                _view.SetStatus("Repair cancelled.");
+                return;
+            }
+
+            if (result.Succeeded)
+            {
+                _view.SetStatus(result.Message);
+                _view.ShowInfo("Repair Complete", result.Message);
+            }
+            else
+            {
+                _view.SetStatus(result.Message);
+                if (result.Value?.SuggestImagingFirst == true && _view.ConfirmImageBeforeRepairOffer(selected))
+                {
+                    await ExecuteImagingFlowAsync(selected, ct).ConfigureAwait(true);
+                }
+                else
+                {
+                    _view.ShowWarning("Repair Reported Issues", result.Message);
+                }
+            }
+        }, refreshAfter: true).ConfigureAwait(true);
+    }
+
+    public async Task OnImageClickedAsync()
+    {
+        var selected = RequireSelectedVolume();
+        if (selected is null || _isBusy)
+        {
+            return;
+        }
+
+        await RunGuardedAsync($"Imaging Disk {selected.DiskNumber}...", async ct =>
+        {
+            await ExecuteImagingFlowAsync(selected, ct).ConfigureAwait(true);
+        }, indeterminateProgress: false).ConfigureAwait(true);
+    }
+
+    public async Task OnMalwareScanClickedAsync()
+    {
+        var selected = RequireSelectedVolume();
+        if (selected is null || _isBusy)
+        {
+            return;
+        }
+
+        var identity = selected.ToIdentity();
+        await RunGuardedAsync($"Scanning {selected.DriveSelector ?? $"Disk {selected.DiskNumber}"} with Windows Defender...", async ct =>
+        {
+            var result = await _repairService.ScanMalwareAsync(identity, _logProgress, ct).ConfigureAwait(true);
+            if (result.Cancelled)
+            {
+                _view.SetStatus("Malware scan cancelled.");
+                return;
+            }
+
+            _view.SetStatus(result.Message);
+            if (result.Succeeded)
+            {
+                _view.ShowInfo("Malware Scan", result.Message);
+            }
+            else
+            {
+                _view.ShowWarning("Malware Scan", result.Message);
+            }
+        }).ConfigureAwait(true);
+    }
+
+    public async Task OnUnhideClickedAsync()
+    {
+        var selected = RequireSelectedVolume();
+        if (selected is null || _isBusy)
+        {
+            return;
+        }
+
+        var identity = selected.ToIdentity();
+        await RunGuardedAsync($"Running Defender pre-scan and building unhide preview...", async ct =>
+        {
+            var prepResult = await _repairService
+                .PrepareUnhideAsync(identity, runMalwareScanFirst: true, _logProgress, ct)
+                .ConfigureAwait(true);
+
+            if (prepResult.Cancelled)
+            {
+                _view.SetStatus("Unhide cancelled.");
+                return;
+            }
+
+            if (!prepResult.Succeeded || prepResult.Value is null)
+            {
+                _view.SetStatus(prepResult.Message);
+                _view.ShowWarning("Unhide", prepResult.Message);
+                return;
+            }
+
+            var prep = prepResult.Value;
+            if (!prep.Plan.HasChanges && prep.Plan.SuspiciousShortcuts.Count == 0)
+            {
+                _view.SetStatus("No hidden/system user files found.");
+                _view.ShowInfo("Unhide", "No hidden or system user files were found on this USB drive.");
+                return;
+            }
+
+            if (!_view.ConfirmUnhidePlan(prep))
+            {
+                _logProgress.Report("[Unhide] User declined applying attribute changes after preview.");
+                _view.SetStatus("Unhide cancelled after preview.");
+                return;
+            }
+
+            var applyResult = await _repairService
+                .ApplyUnhideAsync(prep.Plan, _logProgress, ct)
+                .ConfigureAwait(true);
+
+            if (applyResult.Cancelled)
+            {
+                _view.SetStatus("Unhide apply cancelled.");
+                return;
+            }
+
+            _view.SetStatus(applyResult.Message);
+            if (applyResult.Succeeded)
+            {
+                _view.ShowInfo("Unhide Complete", applyResult.Message);
+            }
+            else
+            {
+                _view.ShowWarning("Unhide", applyResult.Message);
+            }
+        }).ConfigureAwait(true);
+    }
+
+    public async Task OnFormatClickedAsync()
+    {
+        var selected = RequireSelectedVolume();
+        if (selected is null || _isBusy)
+        {
+            return;
+        }
+
+        var dialogResult = _view.PromptFormatConfirmation(selected);
+        if (dialogResult is null)
+        {
+            _logProgress.Report("[Format] Cancelled by user in confirmation dialog.");
+            return;
+        }
+
+        var request = new FormatRequest(
+            Target: selected.ToIdentity(),
+            FileSystem: dialogResult.FileSystem,
+            VolumeLabel: dialogResult.VolumeLabel,
+            QuickFormat: dialogResult.QuickFormat,
+            ConfirmationToken: dialogResult.ConfirmationToken);
+
+        await RunGuardedAsync($"Formatting {selected.DriveSelector ?? $"Disk {selected.DiskNumber}"} as {dialogResult.FileSystem.ToStorageName()}...", async ct =>
+        {
+            var result = await _repairService.FormatVolumeAsync(request, _logProgress, ct).ConfigureAwait(true);
+            if (result.Cancelled)
+            {
+                _view.SetStatus("Format cancelled.");
+                return;
+            }
+
+            _view.SetStatus(result.Message);
+            if (result.Succeeded)
+            {
+                _view.ShowInfo("Format Complete", result.Message);
+            }
+            else
+            {
+                _view.ShowError("Format Failed", result.Message);
+            }
+        }, refreshAfter: true).ConfigureAwait(true);
+    }
+
+    public async Task OnWipeClickedAsync()
+    {
+        var selected = RequireSelectedVolume();
+        if (selected is null || _isBusy)
+        {
+            return;
+        }
+
+        var dialogResult = _view.PromptWipeConfirmation(selected);
+        if (dialogResult is null)
+        {
+            _logProgress.Report("[Wipe] Cancelled by user in confirmation dialog.");
+            return;
+        }
+
+        var request = new WipeDiskRequest(
+            Target: selected.ToIdentity(),
+            FileSystem: dialogResult.FileSystem,
+            VolumeLabel: dialogResult.VolumeLabel,
+            UseGpt: dialogResult.UseGpt,
+            ConfirmationToken: dialogResult.ConfirmationToken);
+
+        await RunGuardedAsync($"Wiping and reinitializing Disk {selected.DiskNumber}...", async ct =>
+        {
+            var result = await _repairService.WipeAndFormatDiskAsync(request, _logProgress, ct).ConfigureAwait(true);
+            if (result.Cancelled)
+            {
+                _view.SetStatus("Disk wipe cancelled.");
+                return;
+            }
+
+            _view.SetStatus(result.Message);
+            if (result.Succeeded)
+            {
+                _view.ShowInfo("Disk Wipe Complete", result.Message);
+            }
+            else
+            {
+                _view.ShowError("Disk Wipe Failed", result.Message);
+            }
+        }, refreshAfter: true).ConfigureAwait(true);
+    }
+
+    public void OnCancelClicked()
+    {
+        var cts = _activeOperationCts;
+        if (cts is null || cts.IsCancellationRequested)
+        {
+            return;
+        }
+
+        _logProgress.Report("[Cancel] Cancellation requested — terminating active operation...");
+        _view.SetStatus("Cancelling...");
+        cts.Cancel();
+    }
+
+    public void Dispose()
+    {
+        _activeOperationCts?.Cancel();
+        _activeOperationCts?.Dispose();
+        _activeOperationCts = null;
+    }
+
+    private async Task ExecuteImagingFlowAsync(UsbVolumeInfo selected, CancellationToken ct)
+    {
+        var destPath = _view.PromptSaveImagePath(selected);
+        if (string.IsNullOrWhiteSpace(destPath))
+        {
+            _logProgress.Report("[Imaging] Cancelled by user (no destination selected).");
+            return;
+        }
+
+        var request = new DiskImageRequest(
+            Target: selected.ToIdentity(),
+            DestinationImagePath: destPath,
+            ImageWholeDisk: true);
+
+        var result = await _repairService
+            .CreateDiskImageAsync(request, _logProgress, _percentProgress, ct)
+            .ConfigureAwait(true);
+
+        if (result.Cancelled)
+        {
+            _view.SetStatus("Imaging cancelled.");
+            return;
+        }
+
+        _view.SetStatus(result.Message);
+        if (result.Succeeded)
+        {
+            if (result.Value?.CompletedWithBadSectors == true)
+            {
+                _view.ShowWarning("Image Completed With Bad Sectors", result.Message);
+            }
+            else
+            {
+                _view.ShowInfo("Image Complete", result.Message);
+            }
+        }
+        else
+        {
+            _view.ShowError("Imaging Failed", result.Message);
+        }
+    }
+
+    private UsbVolumeInfo? RequireSelectedVolume()
+    {
+        var selected = _view.SelectedVolume;
+        if (selected is null)
+        {
+            _view.ShowWarning("No Drive Selected", "Select a USB drive from the list first.");
+            return null;
+        }
+
+        return selected;
+    }
+
+    private async Task RunGuardedAsync(
+        string busyText,
+        Func<CancellationToken, Task> action,
+        bool refreshAfter = false,
+        bool indeterminateProgress = true)
+    {
+        if (_isBusy)
+        {
+            return;
+        }
+
+        _isBusy = true;
+        _activeOperationCts?.Dispose();
+        _activeOperationCts = new CancellationTokenSource();
+        var ct = _activeOperationCts.Token;
+
+        _view.SetBusy(true, busyText);
+        _view.SetProgress(indeterminateProgress ? null : 0.0);
+
+        try
+        {
+            await action(ct).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException)
+        {
+            _logProgress.Report("[Status] Operation cancelled.");
+            _view.SetStatus("Operation cancelled.");
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            _logProgress.Report($"[Error] {ex.Message}");
+            _view.SetStatus($"Error: {ex.Message}");
+            _view.ShowError("Operation Error", ex.Message);
+        }
+        finally
+        {
+            _activeOperationCts?.Dispose();
+            _activeOperationCts = null;
+            _isBusy = false;
+            _view.SetProgress(0.0);
+            _view.SetBusy(false, "Ready.");
+        }
+
+        if (refreshAfter)
+        {
+            await OnRefreshClickedAsync().ConfigureAwait(true);
+        }
+    }
+}

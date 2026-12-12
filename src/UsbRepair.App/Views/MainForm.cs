@@ -1,0 +1,629 @@
+using System.Security.Principal;
+using UsbRepair.App.Presenters;
+using UsbRepair.Core.Models;
+using UsbRepair.Core.Services;
+
+namespace UsbRepair.App.Views;
+
+/// <summary>
+/// Thin passive WinForms view. All business logic, safety verification, and cancellation
+/// live in <see cref="MainPresenter"/> and <see cref="RepairService"/>.
+/// </summary>
+public sealed class MainForm : Form, IMainView
+{
+    private readonly ListView _drivesListView;
+    private readonly Label _detailsLabel;
+    private readonly Label _actionDescriptionLabel;
+    private readonly ToolTip _toolTip;
+    private readonly TextBox _logBox;
+    private readonly ProgressBar _progressBar;
+    private readonly Label _statusLabel;
+    private readonly Label _auditPathLabel;
+
+    private readonly Button _refreshButton;
+    private readonly Button _scanFixButton;
+    private readonly Button _scanOnlyButton;
+    private readonly Button _deepScanButton;
+    private readonly Button _imageButton;
+    private readonly Button _malwareScanButton;
+    private readonly Button _unhideButton;
+    private readonly Button _formatButton;
+    private readonly Button _wipeButton;
+    private readonly Button _cancelButton;
+    private readonly Button _clearLogButton;
+
+    private const string DefaultActionHint =
+        "Hover or focus any action button for details. Tip: For failing USB drives with I/O errors, use 'Create Disk Image...' before running write-heavy repairs.";
+
+    private MainPresenter? _presenter;
+
+    public MainForm()
+    {
+        Text = "USB Repair Tool — Storage API Diagnostics & Recovery";
+        StartPosition = FormStartPosition.CenterScreen;
+        AutoScaleMode = AutoScaleMode.Dpi;
+        ClientSize = new Size(1080, 740);
+        MinimumSize = new Size(920, 640);
+        Font = new Font("Segoe UI", 9.5f);
+        TryApplyEmbeddedAppIcon();
+
+        _toolTip = new ToolTip
+        {
+            AutoPopDelay = 12000,
+            InitialDelay = 350,
+            ReshowDelay = 150,
+            ShowAlways = true,
+        };
+
+        var mainLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(12),
+            ColumnCount = 1,
+            RowCount = 7,
+        };
+        mainLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // Header
+        mainLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 36));  // USB Drive list
+        mainLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // Selected Drive identity bar
+        mainLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // Action buttons
+        mainLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // Contextual action description bar
+        mainLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 64));  // Live output log
+        mainLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // Progress + status + cancel
+
+        // Row 0: Header
+        var headerPanel = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 3,
+            RowCount = 1,
+            AutoSize = true,
+            Margin = new Padding(0, 0, 0, 8),
+        };
+        headerPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        headerPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        headerPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        var titleLabel = new Label
+        {
+            Text = "USB Storage Devices (Detected by BusType = USB; Boot/System Disks Excluded)",
+            Font = new Font(Font, FontStyle.Bold),
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+        };
+
+        var elevated = IsRunningAsAdministrator();
+        var adminBadge = new Label
+        {
+            Text = elevated ? "Elevated: Administrator" : "Not Elevated (Limited)",
+            ForeColor = elevated ? Color.DarkGreen : Color.DarkRed,
+            Font = new Font(Font, FontStyle.Bold),
+            AutoSize = true,
+            Anchor = AnchorStyles.Right,
+            Padding = new Padding(8, 4, 12, 0),
+        };
+
+        _refreshButton = new Button
+        {
+            Text = "Refresh Drives",
+            Width = 120,
+            Height = 30,
+        };
+        _refreshButton.Click += async (_, _) => await InvokePresenterAsync(p => p.OnRefreshClickedAsync()).ConfigureAwait(true);
+        AttachDescription(
+            _refreshButton,
+            "[Discovery] Re-queries Windows Storage WMI (BusType = USB) for connected USB flash drives, external SSDs, and HDDs. Boot, system, and internal disks are excluded.");
+
+        headerPanel.Controls.Add(titleLabel, 0, 0);
+        headerPanel.Controls.Add(adminBadge, 1, 0);
+        headerPanel.Controls.Add(_refreshButton, 2, 0);
+        mainLayout.Controls.Add(headerPanel, 0, 0);
+
+        // Row 1: Drives ListView
+        _drivesListView = new ListView
+        {
+            Dock = DockStyle.Fill,
+            View = View.Details,
+            FullRowSelect = true,
+            MultiSelect = false,
+            HideSelection = false,
+            GridLines = true,
+        };
+        _drivesListView.Columns.Add("Drive", 65);
+        _drivesListView.Columns.Add("Disk #", 60);
+        _drivesListView.Columns.Add("Model", 210);
+        _drivesListView.Columns.Add("Size", 95);
+        _drivesListView.Columns.Add("FS", 75);
+        _drivesListView.Columns.Add("Label", 110);
+        _drivesListView.Columns.Add("Bus", 65);
+        _drivesListView.Columns.Add("Serial", 145);
+        _drivesListView.Columns.Add("Health", 80);
+        _drivesListView.Columns.Add("Volume GUID", 240);
+        _drivesListView.SelectedIndexChanged += (_, _) => UpdateSelectionDetails();
+        mainLayout.Controls.Add(_drivesListView, 0, 1);
+
+        // Row 2: Selected drive identity summary
+        _detailsLabel = new Label
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            Padding = new Padding(6, 5, 6, 5),
+            Margin = new Padding(0, 6, 0, 6),
+            BackColor = SystemColors.ControlLight,
+            Text = "Select a USB volume to view verified hardware identity.",
+        };
+        mainLayout.Controls.Add(_detailsLabel, 0, 2);
+
+        // Row 3: Action buttons (grouped; Format/Wipe clearly separated and NEVER AcceptButton)
+        var actionBar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            WrapContents = true,
+            Margin = new Padding(0, 2, 0, 8),
+        };
+
+        _scanFixButton = CreateActionButton(
+            "Scan && Fix",
+            115,
+            "[Repair — Recommended] Uses Windows Storage API (Scan -> SpotFix -> OfflineScanAndFix) with automatic chkdsk /f /x fallback on FAT32/exFAT to repair file system corruption.",
+            async () => await InvokePresenterAsync(p => p.OnScanClickedAsync(RepairMode.ScanAndFix)).ConfigureAwait(true));
+        _scanOnlyButton = CreateActionButton(
+            "Read-Only Scan",
+            125,
+            "[Safe / Read-Only] Checks for file system errors without writing to the USB drive. Recommended initial diagnostic on suspect drives.",
+            async () => await InvokePresenterAsync(p => p.OnScanClickedAsync(RepairMode.ScanOnly)).ConfigureAwait(true));
+        _deepScanButton = CreateActionButton(
+            "Deep Scan (/r)",
+            115,
+            "[Intensive Recovery] Runs chkdsk /r /x to locate bad sectors and recover readable data. Can run for hours and writes to disk — create a disk image first on failing flash media.",
+            async () => await InvokePresenterAsync(p => p.OnScanClickedAsync(RepairMode.DeepBadSectorRecovery)).ConfigureAwait(true));
+        _imageButton = CreateActionButton(
+            "Create Disk Image...",
+            145,
+            "[Data Safety] Creates a sector-by-sector raw backup (.img) before risky repairs. Drops to single-sector rescue on I/O errors, zero-fills unreadable blocks, and writes an LBA bad-sector log.",
+            async () => await InvokePresenterAsync(p => p.OnImageClickedAsync()).ConfigureAwait(true));
+        _malwareScanButton = CreateActionButton(
+            "Malware Scan",
+            115,
+            "[Security] Runs Windows Defender custom scan (MpCmdRun.exe -Scan -ScanType 3) on the USB drive to detect and remediate shortcut viruses and USB malware.",
+            async () => await InvokePresenterAsync(p => p.OnMalwareScanClickedAsync()).ConfigureAwait(true));
+        _unhideButton = CreateActionButton(
+            "Unhide Files...",
+            115,
+            "[Recovery + Preview] Runs Defender pre-scan first, flags suspicious shortcut-virus .lnk clones, skips OS folders (System Volume Information, $RECYCLE.BIN), and previews all changes before applying.",
+            async () => await InvokePresenterAsync(p => p.OnUnhideClickedAsync()).ConfigureAwait(true));
+
+        _formatButton = CreateActionButton(
+            "Format Volume...",
+            130,
+            "[Destructive] Permanently erases all data on the selected volume via MSFT_Volume.Format. Requires typing the drive letter to confirm and steers >32 GB drives to exFAT.",
+            async () => await InvokePresenterAsync(p => p.OnFormatClickedAsync()).ConfigureAwait(true));
+        _formatButton.ForeColor = Color.DarkRed;
+
+        _wipeButton = CreateActionButton(
+            "Wipe Disk...",
+            110,
+            "[Destructive — Full Disk] Clears all partitions on the physical USB disk (MSFT_Disk.Clear), reinitializes MBR/GPT, creates a fresh partition, and formats it. Requires typing WIPE DISK N.",
+            async () => await InvokePresenterAsync(p => p.OnWipeClickedAsync()).ConfigureAwait(true));
+        _wipeButton.ForeColor = Color.DarkRed;
+
+        actionBar.Controls.AddRange(
+        [
+            _scanFixButton,
+            _scanOnlyButton,
+            _deepScanButton,
+            _imageButton,
+            _malwareScanButton,
+            _unhideButton,
+            _formatButton,
+            _wipeButton,
+        ]);
+        mainLayout.Controls.Add(actionBar, 0, 3);
+
+        // Row 4: Contextual action description bar
+        _actionDescriptionLabel = new Label
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            Padding = new Padding(8, 5, 8, 5),
+            Margin = new Padding(0, 0, 0, 8),
+            BackColor = SystemColors.Info,
+            ForeColor = SystemColors.InfoText,
+            BorderStyle = BorderStyle.FixedSingle,
+            Text = DefaultActionHint,
+        };
+        mainLayout.Controls.Add(_actionDescriptionLabel, 0, 4);
+
+        // Row 5: Live log panel
+        var logGroup = new GroupBox
+        {
+            Text = "Operation Output",
+            Dock = DockStyle.Fill,
+            Padding = new Padding(8),
+        };
+        _logBox = new TextBox
+        {
+            Dock = DockStyle.Fill,
+            Multiline = true,
+            ReadOnly = true,
+            ScrollBars = ScrollBars.Both,
+            WordWrap = false,
+            Font = new Font("Consolas", 9f),
+            BackColor = Color.FromArgb(24, 24, 27),
+            ForeColor = Color.FromArgb(228, 228, 231),
+        };
+        logGroup.Controls.Add(_logBox);
+        mainLayout.Controls.Add(logGroup, 0, 5);
+
+        // Row 6: Footer (progress, status, audit log, cancel)
+        var footer = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 4,
+            RowCount = 2,
+            AutoSize = true,
+            Margin = new Padding(0, 8, 0, 0),
+        };
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 210));
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        _statusLabel = new Label
+        {
+            Text = "Ready.",
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+        };
+
+        _progressBar = new ProgressBar
+        {
+            Dock = DockStyle.Fill,
+            Height = 22,
+            Style = ProgressBarStyle.Continuous,
+            Minimum = 0,
+            Maximum = 100,
+        };
+
+        _clearLogButton = new Button
+        {
+            Text = "Clear Log",
+            Width = 90,
+            Height = 30,
+        };
+        _clearLogButton.Click += (_, _) => ClearLog();
+        AttachDescription(
+            _clearLogButton,
+            "Clears the on-screen log output. The persistent JSONL audit log file on disk is never cleared.");
+
+        _cancelButton = new Button
+        {
+            Text = "Cancel Operation",
+            Width = 135,
+            Height = 30,
+            Enabled = false,
+            BackColor = Color.Firebrick,
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+        };
+        _cancelButton.Click += (_, _) => _presenter?.OnCancelClicked();
+        AttachDescription(
+            _cancelButton,
+            "Immediately cancels the active operation and kills any running child process tree (such as chkdsk.exe or MpCmdRun.exe).");
+
+        _auditPathLabel = new Label
+        {
+            Text = "Audit log: (initializing)",
+            AutoSize = true,
+            ForeColor = SystemColors.GrayText,
+            Font = new Font(Font.FontFamily, 8.5f),
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 4, 0, 0),
+        };
+
+        var creditLabel = new Label
+        {
+            Text = "Developed by Darius Q. Cumpio",
+            AutoSize = true,
+            ForeColor = SystemColors.ControlDarkDark,
+            Font = new Font(Font.FontFamily, 8.5f, FontStyle.Italic),
+            Anchor = AnchorStyles.Right,
+            Margin = new Padding(8, 4, 0, 0),
+        };
+        _toolTip.SetToolTip(creditLabel, "USB Repair Tool — Developed by Darius Q. Cumpio (https://github.com/dcquijano/UsbRepair)");
+
+        footer.Controls.Add(_statusLabel, 0, 0);
+        footer.Controls.Add(_progressBar, 1, 0);
+        footer.Controls.Add(_clearLogButton, 2, 0);
+        footer.Controls.Add(_cancelButton, 3, 0);
+        footer.Controls.Add(_auditPathLabel, 0, 1);
+        footer.SetColumnSpan(_auditPathLabel, 2);
+        footer.Controls.Add(creditLabel, 2, 1);
+        footer.SetColumnSpan(creditLabel, 2);
+        mainLayout.Controls.Add(footer, 0, 6);
+
+        Controls.Add(mainLayout);
+
+        // CRITICAL: Never bind Format/Wipe or any destructive action to Enter.
+        AcceptButton = null;
+
+        Shown += async (_, _) => await InvokePresenterAsync(p => p.OnLoadAsync()).ConfigureAwait(true);
+        FormClosing += OnMainFormClosing;
+    }
+
+    public void AttachPresenter(MainPresenter presenter)
+    {
+        ArgumentNullException.ThrowIfNull(presenter);
+        _presenter = presenter;
+    }
+
+    public UsbVolumeInfo? SelectedVolume =>
+        _drivesListView.SelectedItems.Count > 0
+            ? _drivesListView.SelectedItems[0].Tag as UsbVolumeInfo
+            : null;
+
+    public void SetVolumes(IReadOnlyList<UsbVolumeInfo> volumes)
+    {
+        var previousIdentity = SelectedVolume?.ToIdentity();
+
+        _drivesListView.BeginUpdate();
+        _drivesListView.Items.Clear();
+
+        ListViewItem? itemToReselect = null;
+        foreach (var vol in volumes)
+        {
+            var item = new ListViewItem(vol.DriveSelector ?? "(None)") { Tag = vol };
+            item.SubItems.Add(vol.DiskNumber.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            item.SubItems.Add(vol.EffectiveModel);
+            item.SubItems.Add(UsbVolumeInfo.FormatBytes(vol.EffectiveSizeBytes));
+            item.SubItems.Add(vol.FileSystem);
+            item.SubItems.Add(vol.FileSystemLabel);
+            item.SubItems.Add(vol.BusType.ToDisplayName());
+            item.SubItems.Add(vol.EffectiveSerial);
+            item.SubItems.Add(vol.VolumeHealthStatus == "Unknown" ? vol.DiskHealthStatus : vol.VolumeHealthStatus);
+            item.SubItems.Add(vol.VolumeGuid ?? "(Unmounted / RAW)");
+            _drivesListView.Items.Add(item);
+
+            if (previousIdentity is not null &&
+                string.Equals(vol.DiskUniqueId, previousIdentity.DiskUniqueId, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(vol.VolumeGuid, previousIdentity.VolumeGuid, StringComparison.OrdinalIgnoreCase))
+            {
+                itemToReselect = item;
+            }
+        }
+
+        if (itemToReselect is not null)
+        {
+            itemToReselect.Selected = true;
+        }
+        else if (_drivesListView.Items.Count > 0)
+        {
+            _drivesListView.Items[0].Selected = true;
+        }
+
+        _drivesListView.EndUpdate();
+        UpdateSelectionDetails();
+    }
+
+    public void SetBusy(bool isBusy, string statusText)
+    {
+        _statusLabel.Text = statusText;
+        _drivesListView.Enabled = !isBusy;
+        _refreshButton.Enabled = !isBusy;
+        _scanFixButton.Enabled = !isBusy;
+        _scanOnlyButton.Enabled = !isBusy;
+        _deepScanButton.Enabled = !isBusy;
+        _imageButton.Enabled = !isBusy;
+        _malwareScanButton.Enabled = !isBusy;
+        _unhideButton.Enabled = !isBusy;
+        _formatButton.Enabled = !isBusy;
+        _wipeButton.Enabled = !isBusy;
+        _cancelButton.Enabled = isBusy;
+        UseWaitCursor = isBusy;
+    }
+
+    public void SetStatus(string statusText)
+    {
+        _statusLabel.Text = statusText;
+    }
+
+    public void SetProgress(double? percent)
+    {
+        if (percent is null)
+        {
+            _progressBar.Style = ProgressBarStyle.Marquee;
+            _progressBar.MarqueeAnimationSpeed = 25;
+        }
+        else
+        {
+            _progressBar.Style = ProgressBarStyle.Continuous;
+            _progressBar.Value = Math.Clamp((int)Math.Round(percent.Value), 0, 100);
+        }
+    }
+
+    public void SetAuditLogPath(string path)
+    {
+        _auditPathLabel.Text = $"Audit log: {path}";
+    }
+
+    public void AppendLog(string message)
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        var line = $"[{DateTime.Now:HH:mm:ss}] {message}{Environment.NewLine}";
+        _logBox.AppendText(line);
+    }
+
+    public void ClearLog()
+    {
+        _logBox.Clear();
+    }
+
+    public string? PromptSaveImagePath(UsbVolumeInfo volume)
+    {
+        using var sfd = new SaveFileDialog
+        {
+            Title = $"Save Raw Disk Image for Disk {volume.DiskNumber} ({volume.EffectiveModel})",
+            Filter = "Raw Disk Image (*.img)|*.img|Raw Binary (*.raw)|*.raw|All Files (*.*)|*.*",
+            DefaultExt = "img",
+            FileName = $"usb-disk{volume.DiskNumber}-{DateTime.Now:yyyyMMdd-HHmmss}.img",
+            AddExtension = true,
+            OverwritePrompt = true,
+        };
+
+        return sfd.ShowDialog(this) == DialogResult.OK ? sfd.FileName : null;
+    }
+
+    public bool ConfirmDeepBadSectorRecovery(UsbVolumeInfo volume)
+    {
+        var result = MessageBox.Show(
+            this,
+            $"Deep bad-sector recovery (chkdsk /r /x) can run for hours and writes directly to the drive.\n\n" +
+            $"If '{volume.EffectiveModel}' has hardware I/O errors, writing to it can accelerate flash failure. " +
+            $"Use 'Create Disk Image...' first to preserve readable sectors before running /r.\n\n" +
+            $"Proceed with chkdsk /r /x on {volume.DriveSelector ?? $"Disk {volume.DiskNumber}"}?",
+            "Data-Safety Warning: Deep Bad-Sector Scan",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning,
+            MessageBoxDefaultButton.Button2);
+
+        return result == DialogResult.Yes;
+    }
+
+    public bool ConfirmImageBeforeRepairOffer(UsbVolumeInfo volume)
+    {
+        var result = MessageBox.Show(
+            this,
+            $"Repair reported errors that could not be fixed cleanly on '{volume.EffectiveModel}'.\n\n" +
+            $"Would you like to create a sector-by-sector rescue image (.img) now before attempting further repairs?",
+            "Create Rescue Image First?",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Question,
+            MessageBoxDefaultButton.Button1);
+
+        return result == DialogResult.Yes;
+    }
+
+    public bool ConfirmUnhidePlan(UnhidePreparation preparation)
+    {
+        using var dialog = new UnhidePreviewDialog(preparation);
+        return dialog.ShowDialog(this) == DialogResult.OK;
+    }
+
+    public FormatDialogResult? PromptFormatConfirmation(UsbVolumeInfo volume)
+    {
+        using var dialog = new FormatConfirmDialog(volume, isDiskWipe: false);
+        return dialog.ShowDialog(this) == DialogResult.OK ? dialog.FormatResult : null;
+    }
+
+    public WipeDialogResult? PromptWipeConfirmation(UsbVolumeInfo volume)
+    {
+        using var dialog = new FormatConfirmDialog(volume, isDiskWipe: true);
+        return dialog.ShowDialog(this) == DialogResult.OK ? dialog.WipeResult : null;
+    }
+
+    public void ShowInfo(string title, string message) =>
+        MessageBox.Show(this, message, title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+    public void ShowWarning(string title, string message) =>
+        MessageBox.Show(this, message, title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+
+    public void ShowError(string title, string message) =>
+        MessageBox.Show(this, message, title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+
+    private void UpdateSelectionDetails()
+    {
+        var vol = SelectedVolume;
+        _detailsLabel.Text = vol is null
+            ? "No USB volume selected."
+            : $"Selected: {vol.FormatSummary()} | Volume GUID: {vol.VolumeGuid ?? "(none)"}";
+    }
+
+    private Button CreateActionButton(string text, int width, string description, Func<Task> onClick)
+    {
+        var btn = new Button
+        {
+            Text = text,
+            Width = width,
+            Height = 32,
+            Margin = new Padding(0, 0, 6, 4),
+        };
+        btn.Click += async (_, _) => await onClick().ConfigureAwait(true);
+        AttachDescription(btn, description);
+        return btn;
+    }
+
+    private void AttachDescription(Control control, string description)
+    {
+        _toolTip.SetToolTip(control, description);
+        control.MouseEnter += (_, _) => _actionDescriptionLabel.Text = description;
+        control.Enter += (_, _) => _actionDescriptionLabel.Text = description;
+        control.MouseLeave += (_, _) => _actionDescriptionLabel.Text = DefaultActionHint;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _toolTip.Dispose();
+        }
+
+        base.Dispose(disposing);
+    }
+
+    private async Task InvokePresenterAsync(Func<MainPresenter, Task> call)
+    {
+        if (_presenter is null)
+        {
+            return;
+        }
+
+        await call(_presenter).ConfigureAwait(true);
+    }
+
+    private void OnMainFormClosing(object? sender, FormClosingEventArgs e)
+    {
+        if (_presenter?.IsBusy == true)
+        {
+            var confirm = MessageBox.Show(
+                this,
+                "An operation is currently running. Cancel it and exit?",
+                "Operation In Progress",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2);
+
+            if (confirm != DialogResult.Yes)
+            {
+                e.Cancel = true;
+                return;
+            }
+
+            _presenter.OnCancelClicked();
+        }
+    }
+
+    private void TryApplyEmbeddedAppIcon()
+    {
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(Environment.ProcessPath) && File.Exists(Environment.ProcessPath))
+            {
+                Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or System.ComponentModel.Win32Exception)
+        {
+        }
+    }
+
+    private static bool IsRunningAsAdministrator()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var principal = new WindowsPrincipal(identity);
+        return principal.IsInRole(WindowsBuiltInRole.Administrator);
+    }
+}

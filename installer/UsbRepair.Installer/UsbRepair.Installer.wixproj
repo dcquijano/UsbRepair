@@ -1,0 +1,24 @@
+<Project Sdk="WixToolset.Sdk/5.0.2">
+
+  <PropertyGroup>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <OutputType>Package</OutputType>
+    <OutputName>UsbRepair-$(Version)-win-x64</OutputName>
+    <PublishedAppDir Condition="'$(PublishedAppDir)' == ''">$(MSBuildProjectDirectory)\..\..\publish\win-x64</PublishedAppDir>
+    <AppIconPath>$(MSBuildProjectDirectory)\..\..\src\UsbRepair.App\Assets\UsbRepair.ico</AppIconPath>
+    <ReadmePath>$(MSBuildProjectDirectory)\..\..\README.md</ReadmePath>
+    <DefineConstants>ProductVersion=$(Version);PublishedAppDir=$(PublishedAppDir);AppIconPath=$(AppIconPath);ReadmePath=$(ReadmePath)</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="WixToolset.UI.wixext" Version="5.0.2" />
+  </ItemGroup>
+
+  <!-- Automatically publish the self-contained single-file WinForms binary before building the MSI
+       unless -p:SkipAppPublish=true is specified (e.g., when CI already published it). -->
+  <Target Name="PublishUsbRepairApp" BeforeTargets="BeforeBuild" Condition="'$(SkipAppPublish)' != 'true'">
+    <Message Importance="high" Text="Publishing UsbRepair.App (self-contained, single-file, win-x64, PublishTrimmed=false)..." />
+    <Exec Command="dotnet publish &quot;$(MSBuildProjectDirectory)\..\..\src\UsbRepair.App\UsbRepair.App.csproj&quot; -c $(Configuration) -r win-x64 --self-contained true -p:PublishSingleFile=true -p:PublishTrimmed=false -o &quot;$(PublishedAppDir)&quot;" />
+  </Target>
+
+</Project>

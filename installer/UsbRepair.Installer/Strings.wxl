@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="en-US">
+  <String Id="WelcomeDlgTitle"
+          Value="{\WixUI_Font_Bigger}Welcome to the [ProductName] Setup Wizard" />
+  <String Id="WelcomeDlgDescription"
+          Value="This wizard will install [ProductName] (developed by Darius Q. Cumpio) on your computer.&#xA;&#xA;[ProductName] provides safe USB drive diagnostics, sector-by-sector rescue imaging for failing media, Windows Defender malware pre-scanning, scoped file unhide with preview, Windows Storage API repair, and high-friction volume formatting — while blocking boot, system, and internal disks.&#xA;&#xA;Click Next to continue or Cancel to exit Setup." />
+  <String Id="LicenseAgreementDlgDescription"
+          Value="Please review the software license and data-safety notice carefully before installing." />
+  <String Id="CustomizeDlgDescription"
+          Value="Choose the installation folder and whether to create an optional Desktop shortcut." />
+  <String Id="ExitDialogDescription"
+          Value="Click the Finish button to exit the Setup Wizard.&#xA;&#xA;Note: [ProductName] will prompt for Administrator elevation (UAC) when launched so it can safely access Windows Storage APIs and raw USB imaging handles." />
+</WixLocalization>

@@ -1,0 +1,140 @@
+<!--
+  USB Repair Tool — Windows Installer (MSI) Definition
+  Built with WiX Toolset v5 SDK (WixToolset.Sdk).
+
+  Key behaviors:
+  - Per-machine 64-bit install under C:\Program Files\UsbRepair\
+  - Self-contained single-file .NET 10 WinForms executable (no separate .NET runtime required)
+  - Embedded high-compression CAB (produces one standalone .msi with no external files)
+  - Clean semver major upgrades via stable UpgradeCode; prevents accidental downgrades
+  - Branded WixUI_FeatureTree wizard with license/data-safety notice, custom install path,
+    Start Menu shortcut, and toggleable Desktop shortcut
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <Package Name="USB Repair Tool"
+           Manufacturer="Darius Q. Cumpio"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="E47A69D1-8B4F-4E2A-9D5E-1C38F92A4C07"
+           Scope="perMachine"
+           Compressed="yes">
+
+    <!-- MSI Summary Information Stream shown in File Explorer Details / Properties -->
+    <SummaryInformation Description="USB Repair Tool Installer (x64) — Safe USB Diagnostics, Imaging &amp; Recovery"
+                        Comments="Installs USB Repair Tool (developed by Darius Q. Cumpio), a Windows Storage API utility for USB flash drives and external SSDs/HDDs with sector-by-sector imaging, Defender malware pre-scan, scoped unhide preview, repair, and high-friction formatting."
+                        Manufacturer="Darius Q. Cumpio" />
+
+    <!-- Automatically replaces older installed versions and blocks downgrades -->
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed. Uninstall the newer version first if you need to downgrade." />
+
+    <!-- Embed all payload files inside the .msi using high CAB compression -->
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- Enforce 64-bit Windows 10 / 11 (or Windows Server 2016+) before installation begins -->
+    <Launch Condition="Installed OR (VersionNT64 &gt;= 603)"
+            Message="USB Repair Tool requires 64-bit Windows 10 or later." />
+
+    <!--
+      Add/Remove Programs (Installed Apps) metadata and embedded icon.
+      Note: Icon Id ends in ".exe" to satisfy Windows Installer ICE50 when referenced by shortcuts targeting UsbRepair.exe.
+    -->
+    <Icon Id="UsbRepairIcon.exe" SourceFile="$(var.AppIconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="UsbRepairIcon.exe" />
+    <Property Id="ARPCONTACT" Value="Darius Q. Cumpio" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/dcquijano/UsbRepair" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/dcquijano/UsbRepair" />
+    <Property Id="ARPCOMMENTS"
+              Value="Developed by Darius Q. Cumpio. Safe USB drive diagnostics, sector-by-sector rescue imaging, Defender malware pre-scan, scoped file unhide with preview, Windows Storage API repair, and high-friction formatting." />
+    <SetProperty Id="ARPREADME" Value="[INSTALLFOLDER]README.md" After="CostFinalize" Sequence="execute" />
+
+    <!-- Branded WiX FeatureTree wizard (custom text supplied by Strings.wxl) -->
+    <WixVariable Id="WixUILicenseRtf" Value="License.rtf" />
+    <WixVariable Id="WixUIBannerBmp" Value="Assets\Banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="Assets\Dialog.bmp" />
+    <ui:WixUI Id="WixUI_FeatureTree" />
+
+    <!-- Standard Windows installation directories -->
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="UsbRepair" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppStartMenuFolder" Name="USB Repair Tool" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <!-- Core application files installed to C:\Program Files\UsbRepair\ -->
+    <ComponentGroup Id="MainAppComponents" Directory="INSTALLFOLDER">
+      <Component Id="UsbRepairExecutable" Guid="9C2F1E84-41D7-49E1-B653-8B3F09E2A711">
+        <File Id="UsbRepairExe"
+              Source="$(var.PublishedAppDir)\UsbRepair.exe"
+              KeyPath="yes" />
+      </Component>
+
+      <Component Id="UsbRepairDocumentation" Guid="A3E82C51-6D94-4F0B-8A12-7E4B6C91D308">
+        <File Id="ReadmeMarkdown"
+              Source="$(var.ReadmePath)"
+              Name="README.md"
+              KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- Start Menu shortcut (uses HKCU RegistryValue as KeyPath per MSI ICE38) -->
+    <ComponentGroup Id="StartMenuShortcutComponents" Directory="AppStartMenuFolder">
+      <Component Id="StartMenuShortcutComponent" Guid="4B71A3C9-38F0-4E12-A2D7-2C71E5A9B832">
+        <Shortcut Id="StartMenuShortcut"
+                  Name="USB Repair Tool"
+                  Description="Diagnose, image, malware-scan, unhide, repair, and safely format USB drives"
+                  Target="[INSTALLFOLDER]UsbRepair.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="UsbRepairIcon.exe" />
+        <RemoveFolder Id="RemoveStartMenuFolder" On="uninstall" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\UsbRepair"
+                       Name="StartMenuShortcutInstalled"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- Optional Desktop shortcut (toggled in Custom Setup wizard) -->
+    <ComponentGroup Id="DesktopShortcutComponents" Directory="DesktopFolder">
+      <Component Id="DesktopShortcutComponent" Guid="6F19D8B2-7A43-4C5E-8B14-5E2A91D4C065">
+        <Shortcut Id="DesktopShortcut"
+                  Name="USB Repair Tool"
+                  Description="Diagnose, image, malware-scan, unhide, repair, and safely format USB drives"
+                  Target="[INSTALLFOLDER]UsbRepair.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="UsbRepairIcon.exe" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\UsbRepair"
+                       Name="DesktopShortcutInstalled"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- Installable feature tree presented in the Custom Setup step -->
+    <Feature Id="ProductFeature"
+             Title="USB Repair Tool"
+             Description="Installs the standalone self-contained USB Repair Tool executable (UsbRepair.exe), documentation (README.md), and Start Menu shortcut. No separate .NET runtime download is required."
+             Level="1"
+             ConfigurableDirectory="INSTALLFOLDER"
+             AllowAbsent="no">
+      <ComponentGroupRef Id="MainAppComponents" />
+      <ComponentGroupRef Id="StartMenuShortcutComponents" />
+
+      <Feature Id="DesktopShortcutFeature"
+               Title="Desktop Shortcut"
+               Description="Adds a shortcut to USB Repair Tool on your Desktop for quick launch."
+               Level="1">
+        <ComponentGroupRef Id="DesktopShortcutComponents" />
+      </Feature>
+    </Feature>
+
+  </Package>
+</Wix>

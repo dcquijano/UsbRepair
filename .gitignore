@@ -1,0 +1,11 @@
+bin/
+obj/
+publish/
+TestResults/
+*.user
+*.suo
+.vs/
+*.img
+*.raw
+*.vhdx
+*.vhd

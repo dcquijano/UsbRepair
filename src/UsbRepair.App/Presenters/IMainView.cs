@@ -1,0 +1,44 @@
+using UsbRepair.Core.Models;
+using UsbRepair.Core.Services;
+
+namespace UsbRepair.App.Presenters;
+
+public sealed record FormatDialogResult(
+    TargetFileSystem FileSystem,
+    string VolumeLabel,
+    bool QuickFormat,
+    string ConfirmationToken);
+
+public sealed record WipeDialogResult(
+    TargetFileSystem FileSystem,
+    string VolumeLabel,
+    bool UseGpt,
+    string ConfirmationToken);
+
+/// <summary>
+/// Passive view abstraction for <see cref="MainPresenter"/>.
+/// Keeping the Form passive allows all presenter flows to be unit-tested without WinForms handles.
+/// </summary>
+public interface IMainView
+{
+    UsbVolumeInfo? SelectedVolume { get; }
+
+    void SetVolumes(IReadOnlyList<UsbVolumeInfo> volumes);
+    void SetBusy(bool isBusy, string statusText);
+    void SetStatus(string statusText);
+    void SetProgress(double? percent);
+    void SetAuditLogPath(string path);
+    void AppendLog(string message);
+    void ClearLog();
+
+    string? PromptSaveImagePath(UsbVolumeInfo volume);
+    bool ConfirmDeepBadSectorRecovery(UsbVolumeInfo volume);
+    bool ConfirmImageBeforeRepairOffer(UsbVolumeInfo volume);
+    bool ConfirmUnhidePlan(UnhidePreparation preparation);
+    FormatDialogResult? PromptFormatConfirmation(UsbVolumeInfo volume);
+    WipeDialogResult? PromptWipeConfirmation(UsbVolumeInfo volume);
+
+    void ShowInfo(string title, string message);
+    void ShowWarning(string title, string message);
+    void ShowError(string title, string message);
+}

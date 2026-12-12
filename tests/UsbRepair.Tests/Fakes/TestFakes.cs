@@ -1,0 +1,364 @@
+using System.Collections.Concurrent;
+using UsbRepair.App.Presenters;
+using UsbRepair.Core.Interfaces;
+using UsbRepair.Core.Models;
+using UsbRepair.Core.Services;
+
+namespace UsbRepair.Tests.Fakes;
+
+internal static class TestVolumes
+{
+    public const string UsbVolumeGuid = @"\\?\Volume{11111111-2222-3333-4444-555555555555}\";
+    public const string UsbSsdVolumeGuid = @"\\?\Volume{66666666-7777-8888-9999-aaaaaaaaaaaa}\";
+    public const string SystemVolumeGuid = @"\\?\Volume{cccccccc-dddd-eeee-ffff-000000000000}\";
+
+    public static UsbVolumeInfo SafeUsbFlash(char? driveLetter = 'E', ulong sizeBytes = 16UL * 1024 * 1024 * 1024) => new()
+    {
+        DiskNumber = 2,
+        DiskUniqueId = "USB-FLASH-UID-001",
+        FriendlyName = "SanDisk Ultra USB 3.0",
+        Model = "SanDisk Ultra",
+        SerialNumber = "SN-USB-001",
+        BusType = DiskBusType.Usb,
+        DiskSizeBytes = sizeBytes,
+        LogicalSectorSize = 512,
+        PartitionNumber = 1,
+        VolumeGuid = UsbVolumeGuid,
+        DriveLetter = driveLetter,
+        FileSystem = "FAT32",
+        FileSystemLabel = "MY_USB",
+        VolumeSizeBytes = sizeBytes,
+        DiskHealthStatus = "Healthy",
+        VolumeHealthStatus = "Healthy",
+    };
+
+    public static UsbVolumeInfo SafeUsbSsd(char? driveLetter = 'F', ulong sizeBytes = 512UL * 1024 * 1024 * 1024) => new()
+    {
+        DiskNumber = 3,
+        DiskUniqueId = "USB-SSD-UID-002",
+        FriendlyName = "Samsung Portable SSD T7",
+        Model = "Samsung PSSD T7",
+        SerialNumber = "SN-T7-999",
+        BusType = DiskBusType.Usb,
+        DiskSizeBytes = sizeBytes,
+        LogicalSectorSize = 512,
+        PartitionNumber = 1,
+        VolumeGuid = UsbSsdVolumeGuid,
+        DriveLetter = driveLetter,
+        FileSystem = "exFAT",
+        FileSystemLabel = "SSD_WORK",
+        VolumeSizeBytes = sizeBytes,
+        DiskHealthStatus = "Healthy",
+        VolumeHealthStatus = "Healthy",
+    };
+
+    public static UsbVolumeInfo SystemNvmeDisk() => new()
+    {
+        DiskNumber = 0,
+        DiskUniqueId = "NVME-SYS-000",
+        FriendlyName = "WD Black SN850X",
+        Model = "WD Black SN850X",
+        SerialNumber = "SN-SYS-000",
+        BusType = DiskBusType.Nvme,
+        DiskSizeBytes = 1000UL * 1024 * 1024 * 1024,
+        LogicalSectorSize = 512,
+        IsBootDisk = true,
+        IsSystemDisk = true,
+        BootFromDisk = true,
+        PartitionNumber = 3,
+        IsBootPartition = true,
+        VolumeGuid = SystemVolumeGuid,
+        DriveLetter = 'C',
+        FileSystem = "NTFS",
+        FileSystemLabel = "Windows",
+    };
+
+    public static UsbVolumeInfo InternalSataDataDisk() => new()
+    {
+        DiskNumber = 1,
+        DiskUniqueId = "SATA-DATA-001",
+        FriendlyName = "Seagate Barracuda 2TB",
+        Model = "ST2000DM008",
+        SerialNumber = "SN-SATA-001",
+        BusType = DiskBusType.Sata,
+        DiskSizeBytes = 2000UL * 1024 * 1024 * 1024,
+        PartitionNumber = 1,
+        VolumeGuid = @"\\?\Volume{12121212-3434-5656-7878-909090909090}\",
+        DriveLetter = 'D',
+        FileSystem = "NTFS",
+    };
+
+    public static UsbVolumeInfo VirtualVhdxDisk(string uniqueId = "VHDX-TEST-UID-77") => new()
+    {
+        DiskNumber = 4,
+        DiskUniqueId = uniqueId,
+        FriendlyName = "Msft Virtual Disk",
+        Model = "Virtual Disk",
+        SerialNumber = "SN-VHDX-77",
+        BusType = DiskBusType.FileBackedVirtual,
+        DiskSizeBytes = 64UL * 1024 * 1024,
+        PartitionNumber = 1,
+        VolumeGuid = @"\\?\Volume{abcdef12-3456-7890-abcd-ef1234567890}\",
+        DriveLetter = 'V',
+        FileSystem = "NTFS",
+    };
+}
+
+internal sealed class SyncProgress<T> : IProgress<T>
+{
+    public ConcurrentQueue<T> Items { get; } = new();
+    public void Report(T value) => Items.Enqueue(value);
+}
+
+internal sealed class FakeDriveProvider : IDriveProvider
+{
+    public List<UsbVolumeInfo> Volumes { get; set; } = [];
+    public Func<DriveIdentity, UsbVolumeInfo?>? FindOverride { get; set; }
+
+    public Task<IReadOnlyList<UsbVolumeInfo>> EnumerateAllDiskVolumesAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        return Task.FromResult<IReadOnlyList<UsbVolumeInfo>>(Volumes.ToList());
+    }
+
+    public Task<UsbVolumeInfo?> FindByIdentityAsync(DriveIdentity identity, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (FindOverride is not null)
+        {
+            return Task.FromResult(FindOverride(identity));
+        }
+
+        var match = Volumes.FirstOrDefault(v =>
+            string.Equals(v.DiskUniqueId, identity.DiskUniqueId, StringComparison.OrdinalIgnoreCase) &&
+            (identity.VolumeGuid is null || string.Equals(v.VolumeGuid, identity.VolumeGuid, StringComparison.OrdinalIgnoreCase)));
+
+        return Task.FromResult(match);
+    }
+}
+
+internal sealed class FakeProcessRunner : IProcessRunner
+{
+    public List<(string Exe, IReadOnlyList<string> Args)> Invocations { get; } = [];
+    public Func<string, IReadOnlyList<string>, IProgress<string>, CancellationToken, Task<int>>? Handler { get; set; }
+
+    public Task<int> RunAsync(string exe, IReadOnlyList<string> args, IProgress<string> output, CancellationToken ct)
+    {
+        Invocations.Add((exe, args.ToList()));
+        if (Handler is not null)
+        {
+            return Handler(exe, args, output, ct);
+        }
+
+        output.Report($"[fake] {exe} {string.Join(' ', args)}");
+        return Task.FromResult(0);
+    }
+}
+
+internal sealed class FakeStorageOperations : IStorageOperations
+{
+    public List<StorageRepairAction> RepairCalls { get; } = [];
+    public List<(UsbVolumeInfo Volume, TargetFileSystem Fs, string Label, bool Quick)> FormatCalls { get; } = [];
+    public List<(UsbVolumeInfo Volume, TargetFileSystem Fs, string Label, bool UseGpt)> WipeCalls { get; } = [];
+
+    public Func<UsbVolumeInfo, StorageRepairAction, CancellationToken, Task<StorageRepairResult>>? RepairHandler { get; set; }
+    public Func<UsbVolumeInfo, TargetFileSystem, string, bool, CancellationToken, Task<StorageOperationResult>>? FormatHandler { get; set; }
+    public Func<UsbVolumeInfo, TargetFileSystem, string, bool, CancellationToken, Task<StorageOperationResult>>? WipeHandler { get; set; }
+
+    public Task<StorageRepairResult> RepairVolumeAsync(
+        UsbVolumeInfo volume,
+        StorageRepairAction action,
+        IProgress<string> output,
+        CancellationToken ct)
+    {
+        RepairCalls.Add(action);
+        if (RepairHandler is not null)
+        {
+            return RepairHandler(volume, action, ct);
+        }
+
+        return Task.FromResult(new StorageRepairResult(0, VolumeRepairStatus.ScanNoErrorsFound, false, "No errors found."));
+    }
+
+    public Task<StorageOperationResult> FormatVolumeAsync(
+        UsbVolumeInfo volume,
+        TargetFileSystem fileSystem,
+        string volumeLabel,
+        bool quickFormat,
+        IProgress<string> output,
+        CancellationToken ct)
+    {
+        FormatCalls.Add((volume, fileSystem, volumeLabel, quickFormat));
+        if (FormatHandler is not null)
+        {
+            return FormatHandler(volume, fileSystem, volumeLabel, quickFormat, ct);
+        }
+
+        return Task.FromResult(new StorageOperationResult(true, 0, "Formatted successfully.", volume.VolumeGuid, volume.DriveLetter));
+    }
+
+    public Task<StorageOperationResult> ClearInitializeAndFormatDiskAsync(
+        UsbVolumeInfo volume,
+        TargetFileSystem fileSystem,
+        string volumeLabel,
+        bool useGpt,
+        IProgress<string> output,
+        CancellationToken ct)
+    {
+        WipeCalls.Add((volume, fileSystem, volumeLabel, useGpt));
+        if (WipeHandler is not null)
+        {
+            return WipeHandler(volume, fileSystem, volumeLabel, useGpt, ct);
+        }
+
+        return Task.FromResult(new StorageOperationResult(true, 0, "Wiped and formatted.", volume.VolumeGuid, volume.DriveLetter));
+    }
+}
+
+internal sealed class FakeMalwareScanner : IMalwareScanner
+{
+    public int CallCount { get; private set; }
+    public Action? OnScan { get; set; }
+    public MalwareScanResult ResultToReturn { get; set; } =
+        new(MalwareScanStatus.Clean, 0, "MpCmdRun.exe", "Clean");
+
+    public Task<MalwareScanResult> ScanVolumeAsync(UsbVolumeInfo volume, IProgress<string> output, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        CallCount++;
+        OnScan?.Invoke();
+        output.Report("[fake-defender] Clean");
+        return Task.FromResult(ResultToReturn);
+    }
+}
+
+internal sealed class FakeUnhideService : IUnhideService
+{
+    public int PreviewCallCount { get; private set; }
+    public int ApplyCallCount { get; private set; }
+    public Action? OnPreview { get; set; }
+    public Func<UsbVolumeInfo, UnhidePlan>? PlanFactory { get; set; }
+
+    public Task<UnhidePlan> BuildPreviewAsync(UsbVolumeInfo volume, IProgress<string> output, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        PreviewCallCount++;
+        OnPreview?.Invoke();
+        if (PlanFactory is not null)
+        {
+            return Task.FromResult(PlanFactory(volume));
+        }
+
+        var root = volume.DriveRoot ?? @"E:\";
+        var item = new UnhidePreviewItem(
+            FullPath: Path.Combine(root, "Photos"),
+            RelativePath: "Photos",
+            IsDirectory: true,
+            CurrentAttributes: FileAttributes.Directory | FileAttributes.Hidden | FileAttributes.System,
+            ProposedAttributes: FileAttributes.Directory,
+            HasSuspiciousShortcutSibling: true);
+
+        return Task.FromResult(new UnhidePlan(
+            volume.ToIdentity(),
+            root,
+            [item],
+            [Path.Combine(root, "System Volume Information")],
+            [Path.Combine(root, "Photos.lnk")]));
+    }
+
+    public Task<UnhideResult> ApplyUnhideAsync(UnhidePlan plan, IProgress<string> output, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        ApplyCallCount++;
+        return Task.FromResult(new UnhideResult(plan.ItemsToUnhide.Count, 0, 0, []));
+    }
+}
+
+internal sealed class FakeDiskImager : IDiskImager
+{
+    public int CallCount { get; private set; }
+
+    public Task<DiskImageResult> CreateImageAsync(
+        UsbVolumeInfo volume,
+        DiskImageRequest request,
+        IProgress<string> output,
+        IProgress<double>? percentProgress,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        CallCount++;
+        percentProgress?.Report(100.0);
+        return Task.FromResult(new DiskImageResult(
+            Succeeded: true,
+            CompletedWithBadSectors: false,
+            TotalBytes: volume.DiskSizeBytes,
+            BytesCopied: volume.DiskSizeBytes,
+            BadSectorCount: 0,
+            BadSectorOffsets: [],
+            ImagePath: request.DestinationImagePath,
+            BadSectorLogPath: request.DestinationImagePath + ".badsectors.log",
+            Summary: "Fake image complete."));
+    }
+}
+
+internal sealed class FakeAuditLogger : IAuditLogger
+{
+    public string LogFilePath => @"C:\ProgramData\UsbRepair\audit.jsonl";
+    public List<AuditLogEntry> Entries { get; } = [];
+
+    public Task RecordAsync(AuditLogEntry entry, CancellationToken ct = default)
+    {
+        Entries.Add(entry);
+        return Task.CompletedTask;
+    }
+}
+
+internal sealed class FakeMainView : IMainView
+{
+    public IReadOnlyList<UsbVolumeInfo> Volumes { get; private set; } = [];
+    public UsbVolumeInfo? SelectedVolume { get; set; }
+    public bool LastBusyState { get; private set; }
+    public string LastStatus { get; private set; } = string.Empty;
+    public string AuditPath { get; private set; } = string.Empty;
+    public List<string> Logs { get; } = [];
+    public List<(string Kind, string Title, string Message)> Alerts { get; } = [];
+
+    public string? SaveImagePathResponse { get; set; }
+    public bool ConfirmDeepScanResponse { get; set; }
+    public bool ConfirmImageOfferResponse { get; set; }
+    public bool ConfirmUnhideResponse { get; set; }
+    public FormatDialogResult? FormatDialogResponse { get; set; }
+    public WipeDialogResult? WipeDialogResponse { get; set; }
+
+    public void SetVolumes(IReadOnlyList<UsbVolumeInfo> volumes)
+    {
+        Volumes = volumes;
+        if (SelectedVolume is null && volumes.Count > 0)
+        {
+            SelectedVolume = volumes[0];
+        }
+    }
+
+    public void SetBusy(bool isBusy, string statusText)
+    {
+        LastBusyState = isBusy;
+        LastStatus = statusText;
+    }
+
+    public void SetStatus(string statusText) => LastStatus = statusText;
+    public void SetProgress(double? percent) { }
+    public void SetAuditLogPath(string path) => AuditPath = path;
+    public void AppendLog(string message) => Logs.Add(message);
+    public void ClearLog() => Logs.Clear();
+
+    public string? PromptSaveImagePath(UsbVolumeInfo volume) => SaveImagePathResponse;
+    public bool ConfirmDeepBadSectorRecovery(UsbVolumeInfo volume) => ConfirmDeepScanResponse;
+    public bool ConfirmImageBeforeRepairOffer(UsbVolumeInfo volume) => ConfirmImageOfferResponse;
+    public bool ConfirmUnhidePlan(UnhidePreparation preparation) => ConfirmUnhideResponse;
+    public FormatDialogResult? PromptFormatConfirmation(UsbVolumeInfo volume) => FormatDialogResponse;
+    public WipeDialogResult? PromptWipeConfirmation(UsbVolumeInfo volume) => WipeDialogResponse;
+
+    public void ShowInfo(string title, string message) => Alerts.Add(("Info", title, message));
+    public void ShowWarning(string title, string message) => Alerts.Add(("Warning", title, message));
+    public void ShowError(string title, string message) => Alerts.Add(("Error", title, message));
+}

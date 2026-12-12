@@ -1,0 +1,125 @@
+using UsbRepair.App.Presenters;
+using UsbRepair.Core.Interfaces;
+using UsbRepair.Core.Models;
+using UsbRepair.Core.Safety;
+using UsbRepair.Core.Services;
+using UsbRepair.Tests.Fakes;
+
+namespace UsbRepair.Tests.Unit;
+
+public sealed class MainPresenterTests
+{
+    private readonly FakeDriveProvider _driveProvider = new();
+    private readonly FakeStorageOperations _storageOps = new();
+    private readonly FakeProcessRunner _processRunner = new();
+    private readonly FakeMalwareScanner _malwareScanner = new();
+    private readonly FakeUnhideService _unhideService = new();
+    private readonly FakeDiskImager _diskImager = new();
+    private readonly FakeAuditLogger _auditLogger = new();
+    private readonly FakeMainView _view = new();
+
+    private MainPresenter CreatePresenter()
+    {
+        var repairService = new RepairService(
+            _driveProvider,
+            _storageOps,
+            _processRunner,
+            _malwareScanner,
+            _unhideService,
+            _diskImager,
+            new SafetyGuard(new SafetyGuardOptions { SystemDriveSelector = "C:" }),
+            _auditLogger);
+
+        return new MainPresenter(
+            _view,
+            repairService,
+            new SyncProgress<string>(),
+            new SyncProgress<double>());
+    }
+
+    [Fact]
+    public async Task OnLoadAsync_PopulatesOnlySafeUsbVolumes()
+    {
+        _driveProvider.Volumes = [TestVolumes.SystemNvmeDisk(), TestVolumes.SafeUsbFlash()];
+        using var presenter = CreatePresenter();
+
+        await presenter.OnLoadAsync();
+
+        Assert.Single(_view.Volumes);
+        Assert.Equal("USB-FLASH-UID-001", _view.Volumes[0].DiskUniqueId);
+        Assert.Equal(_auditLogger.LogFilePath, _view.AuditPath);
+    }
+
+    [Fact]
+    public async Task OnScanClickedAsync_InvokesRepairAndRefreshesList()
+    {
+        var usb = TestVolumes.SafeUsbFlash();
+        _driveProvider.Volumes = [usb];
+        _view.SelectedVolume = usb;
+        using var presenter = CreatePresenter();
+
+        await presenter.OnScanClickedAsync(RepairMode.ScanAndFix);
+
+        Assert.Single(_storageOps.RepairCalls);
+        Assert.Contains(_view.Alerts, a => a.Kind == "Info" && a.Title == "Repair Complete");
+    }
+
+    [Fact]
+    public async Task OnUnhideClickedAsync_RespectsUserDeclineAfterPreview()
+    {
+        var usb = TestVolumes.SafeUsbFlash();
+        _driveProvider.Volumes = [usb];
+        _view.SelectedVolume = usb;
+        _view.ConfirmUnhideResponse = false;
+        using var presenter = CreatePresenter();
+
+        await presenter.OnUnhideClickedAsync();
+
+        Assert.Equal(1, _malwareScanner.CallCount);
+        Assert.Equal(1, _unhideService.PreviewCallCount);
+        Assert.Equal(0, _unhideService.ApplyCallCount);
+    }
+
+    [Fact]
+    public async Task OnFormatClickedAsync_SkipsFormatWhenDialogCancelledAndRunsWhenConfirmed()
+    {
+        var usb = TestVolumes.SafeUsbFlash(driveLetter: 'E');
+        _driveProvider.Volumes = [usb];
+        _view.SelectedVolume = usb;
+        using var presenter = CreatePresenter();
+
+        _view.FormatDialogResponse = null;
+        await presenter.OnFormatClickedAsync();
+        Assert.Empty(_storageOps.FormatCalls);
+
+        _view.FormatDialogResponse = new FormatDialogResult(TargetFileSystem.ExFat, "NEW_USB", true, "E:");
+        await presenter.OnFormatClickedAsync();
+        Assert.Single(_storageOps.FormatCalls);
+    }
+
+    [Fact]
+    public async Task OnCancelClicked_CancelsInFlightOperation()
+    {
+        var usb = TestVolumes.SafeUsbFlash();
+        _driveProvider.Volumes = [usb];
+        _view.SelectedVolume = usb;
+
+        var enteredRepair = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _storageOps.RepairHandler = async (_, _, ct) =>
+        {
+            enteredRepair.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return new StorageRepairResult(0, VolumeRepairStatus.NoErrorsFound, false, "done");
+        };
+
+        using var presenter = CreatePresenter();
+        var scanTask = presenter.OnScanClickedAsync(RepairMode.ScanAndFix);
+
+        await enteredRepair.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        presenter.OnCancelClicked();
+        await scanTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.False(presenter.IsBusy);
+        Assert.Contains(_auditLogger.Entries, e => e.Outcome == "Cancelled");
+    }
+}
