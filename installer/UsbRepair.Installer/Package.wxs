@@ -13,7 +13,8 @@
     Start Menu shortcuts, and toggleable Desktop shortcut
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
-     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
 
   <Package Name="USB Repair Tool"
            Manufacturer="Darius Q. Cumpio"
@@ -73,7 +74,8 @@
     <Property Id="ARPNOREPAIR" Value="1" />
     <Property Id="ARPCOMMENTS"
               Value="Developed by Darius Q. Cumpio. Safe USB drive diagnostics, sector-by-sector rescue imaging, Defender malware pre-scan, scoped file unhide with preview, Windows Storage API repair, and high-friction formatting." />
-    <SetProperty Id="ARPREADME" Value="[INSTALLFOLDER]README.md" After="CostFinalize" Sequence="execute" />
+    <SetProperty Id="ARPREADME" Value="[INSTALLFOLDER]UserGuide.md" After="CostFinalize" Sequence="execute" />
+    <SetProperty Id="UPDATES_DIR" Value="[CommonAppDataFolder]UsbRepair\Updates" After="CostFinalize" Sequence="execute" />
 
     <!-- Branded WiX FeatureTree wizard (custom text supplied by Strings.wxl) -->
     <WixVariable Id="WixUILicenseRtf" Value="License.rtf" />
@@ -115,10 +117,14 @@
       </Component>
 
       <Component Id="UsbRepairDocumentation" Guid="A3E82C51-6D94-4F0B-8A12-7E4B6C91D308">
+        <File Id="UserGuideMarkdown"
+              Source="$(var.UserGuidePath)"
+              Name="UserGuide.md"
+              KeyPath="yes" />
         <File Id="ReadmeMarkdown"
               Source="$(var.ReadmePath)"
-              Name="README.md"
-              KeyPath="yes" />
+              Name="README.md" />
+        <util:RemoveFolderEx On="uninstall" Property="UPDATES_DIR" />
       </Component>
 
       <!-- Permanent marker kept across uninstall so the MSI cannot be reinstalled a second time on this PC -->

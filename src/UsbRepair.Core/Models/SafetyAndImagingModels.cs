@@ -49,7 +49,9 @@ public sealed record DiskImageRequest(
     bool ImageWholeDisk = true,
     bool ResumeFromExisting = false,
     IReadOnlyCollection<char>? AdditionalBlockedDriveLetters = null,
-    IReadOnlyCollection<string>? AdditionalVolumeGuidsToLock = null);
+    IReadOnlyCollection<string>? AdditionalVolumeGuidsToLock = null,
+    bool TwoPassRescue = true,
+    bool ComputeSha256AfterCompletion = false);
 
 public sealed record DiskImageResult(
     bool Succeeded,
@@ -62,7 +64,9 @@ public sealed record DiskImageResult(
     string BadSectorLogPath,
     string Summary,
     bool ResumedFromCheckpoint = false,
-    bool VolumeLockedForImaging = false);
+    bool VolumeLockedForImaging = false,
+    string? ImageSha256Hex = null,
+    int RecoveredOnSecondPassCount = 0);
 
 public enum AuthenticodeStatus
 {

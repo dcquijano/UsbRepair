@@ -112,7 +112,8 @@ public sealed class WmiStorageOperations : IStorageOperations
         string volumeLabel,
         bool quickFormat,
         IProgress<string> output,
-        CancellationToken ct)
+        CancellationToken ct,
+        uint? allocationUnitSizeBytes = null)
     {
         ArgumentNullException.ThrowIfNull(volume);
         ArgumentNullException.ThrowIfNull(output);
@@ -144,6 +145,10 @@ public sealed class WmiStorageOperations : IStorageOperations
 
             inParams["Full"] = !quickFormat;
             inParams["Force"] = true;
+            if (allocationUnitSizeBytes is > 0)
+            {
+                inParams["AllocationUnitSize"] = allocationUnitSizeBytes.Value;
+            }
 
             using var outParams = await InvokeMethodAsync(volumeObj, "Format", inParams, ct).ConfigureAwait(false);
             var returnValue = WmiPropertyReader.GetUInt32(outParams, "ReturnValue");
@@ -178,7 +183,8 @@ public sealed class WmiStorageOperations : IStorageOperations
         string volumeLabel,
         bool useGpt,
         IProgress<string> output,
-        CancellationToken ct)
+        CancellationToken ct,
+        uint? allocationUnitSizeBytes = null)
     {
         ArgumentNullException.ThrowIfNull(volume);
         ArgumentNullException.ThrowIfNull(output);
@@ -287,6 +293,10 @@ public sealed class WmiStorageOperations : IStorageOperations
 
                 fmtParams["Full"] = false;
                 fmtParams["Force"] = true;
+                if (allocationUnitSizeBytes is > 0)
+                {
+                    fmtParams["AllocationUnitSize"] = allocationUnitSizeBytes.Value;
+                }
 
                 using var fmtResult = await InvokeMethodAsync(newVolume, "Format", fmtParams, ct).ConfigureAwait(false);
                 var fmtCode = WmiPropertyReader.GetUInt32(fmtResult, "ReturnValue");

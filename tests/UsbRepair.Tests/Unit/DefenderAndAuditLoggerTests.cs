@@ -80,6 +80,31 @@ public sealed class DefenderAndAuditLoggerTests : IDisposable
         });
     }
 
+    [Fact]
+    public async Task JsonLinesAuditLogger_RotatesWhenExceedingMaxLogBytes()
+    {
+        var logPath = Path.Combine(_tempDir, "rotate.jsonl");
+        using var logger = new JsonLinesAuditLogger(logPath, maxLogBytes: 1024, maxArchiveFiles: 2);
+
+        for (var i = 0; i < 12; i++)
+        {
+            await logger.RecordAsync(new AuditLogEntry(
+                TimestampUtc: DateTimeOffset.UtcNow,
+                Action: $"Action-{i}",
+                DiskNumber: 2,
+                DiskUniqueId: "USB-FLASH-UID-001",
+                DiskSerial: "SN-USB-001",
+                VolumeGuid: TestVolumes.UsbVolumeGuid,
+                DriveLetter: "E:",
+                CommandSummary: new string('X', 150),
+                Outcome: "Succeeded"));
+        }
+
+        var archives = Directory.GetFiles(_tempDir, "rotate-*.jsonl");
+        Assert.NotEmpty(archives);
+        Assert.True(archives.Length <= 2);
+    }
+
     public void Dispose()
     {
         try

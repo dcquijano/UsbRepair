@@ -7,13 +7,15 @@ public sealed record FormatDialogResult(
     TargetFileSystem FileSystem,
     string VolumeLabel,
     bool QuickFormat,
-    string ConfirmationToken);
+    string ConfirmationToken,
+    uint? AllocationUnitSizeBytes = null);
 
 public sealed record WipeDialogResult(
     TargetFileSystem FileSystem,
     string VolumeLabel,
     bool UseGpt,
-    string ConfirmationToken);
+    string ConfirmationToken,
+    uint? AllocationUnitSizeBytes = null);
 
 public sealed record UnhideConfirmResult(
     bool Confirmed,

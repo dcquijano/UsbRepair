@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
 using UsbRepair.Core.Models;
 
@@ -101,6 +103,25 @@ public static partial class InputValidator
             throw new ArgumentException(
                 $"Volume label '{trimmed}' exceeds maximum length of {maxLength} characters for {fileSystem.ToStorageName()}.",
                 nameof(label));
+        }
+
+        if (fileSystem == Models.TargetFileSystem.Fat32)
+        {
+            try
+            {
+                Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+                var oemEncoding = Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage);
+                var byteCount = oemEncoding.GetByteCount(trimmed);
+                if (byteCount > 11)
+                {
+                    throw new ArgumentException(
+                        $"Volume label '{trimmed}' exceeds FAT32's 11-byte OEM limit ({byteCount} bytes).",
+                        nameof(label));
+                }
+            }
+            catch (NotSupportedException)
+            {
+            }
         }
 
         foreach (var ch in trimmed)
@@ -248,74 +269,93 @@ public static partial class InputValidator
         try
         {
             var current = fullPath;
-            var suffix = new Stack<string>();
+            var changedAny = false;
 
-            while (!string.IsNullOrEmpty(current) && !File.Exists(current) && !Directory.Exists(current))
+            for (var hop = 0; hop < 8; hop++)
             {
-                var parent = Path.GetDirectoryName(current);
-                if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+                var next = ResolveSingleLinkHop(current);
+                if (next is null || string.Equals(next, current, StringComparison.OrdinalIgnoreCase))
                 {
-                    return null;
+                    break;
                 }
 
-                suffix.Push(Path.GetFileName(current));
-                current = parent;
+                current = next;
+                changedAny = true;
             }
 
-            if (string.IsNullOrEmpty(current))
-            {
-                return null;
-            }
-
-            FileSystemInfo info = Directory.Exists(current)
-                ? new DirectoryInfo(current)
-                : new FileInfo(current);
-
-            var target = info.ResolveLinkTarget(returnFinalTarget: true);
-            if (target is null)
-            {
-                // Walk ancestors to catch junctions/symlinks higher in the path.
-                var ancestor = Path.GetDirectoryName(current);
-                while (!string.IsNullOrEmpty(ancestor))
-                {
-                    var dirInfo = new DirectoryInfo(ancestor);
-                    var dirTarget = dirInfo.ResolveLinkTarget(returnFinalTarget: true);
-                    if (dirTarget is not null)
-                    {
-                        var relative = Path.GetRelativePath(ancestor, current);
-                        var rebuilt = Path.Combine(dirTarget.FullName, relative);
-                        while (suffix.Count > 0)
-                        {
-                            rebuilt = Path.Combine(rebuilt, suffix.Pop());
-                        }
-
-                        return Path.GetFullPath(rebuilt);
-                    }
-
-                    var next = Path.GetDirectoryName(ancestor);
-                    if (string.Equals(next, ancestor, StringComparison.OrdinalIgnoreCase))
-                    {
-                        break;
-                    }
-
-                    ancestor = next;
-                }
-
-                return null;
-            }
-
-            var resolved = target.FullName;
-            while (suffix.Count > 0)
-            {
-                resolved = Path.Combine(resolved, suffix.Pop());
-            }
-
-            return Path.GetFullPath(resolved);
+            return changedAny ? current : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
             return null;
         }
+    }
+
+    private static string? ResolveSingleLinkHop(string fullPath)
+    {
+        var current = fullPath;
+        var suffix = new Stack<string>();
+
+        while (!string.IsNullOrEmpty(current) && !File.Exists(current) && !Directory.Exists(current))
+        {
+            var parent = Path.GetDirectoryName(current);
+            if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            suffix.Push(Path.GetFileName(current));
+            current = parent;
+        }
+
+        if (string.IsNullOrEmpty(current))
+        {
+            return null;
+        }
+
+        FileSystemInfo info = Directory.Exists(current)
+            ? new DirectoryInfo(current)
+            : new FileInfo(current);
+
+        var target = info.ResolveLinkTarget(returnFinalTarget: true);
+        if (target is null)
+        {
+            var ancestor = Path.GetDirectoryName(current);
+            while (!string.IsNullOrEmpty(ancestor))
+            {
+                var dirInfo = new DirectoryInfo(ancestor);
+                var dirTarget = dirInfo.ResolveLinkTarget(returnFinalTarget: true);
+                if (dirTarget is not null)
+                {
+                    var relative = Path.GetRelativePath(ancestor, current);
+                    var rebuilt = Path.Combine(dirTarget.FullName, relative);
+                    while (suffix.Count > 0)
+                    {
+                        rebuilt = Path.Combine(rebuilt, suffix.Pop());
+                    }
+
+                    return Path.GetFullPath(rebuilt);
+                }
+
+                var next = Path.GetDirectoryName(ancestor);
+                if (string.Equals(next, ancestor, StringComparison.OrdinalIgnoreCase))
+                {
+                    break;
+                }
+
+                ancestor = next;
+            }
+
+            return null;
+        }
+
+        var resolved = target.FullName;
+        while (suffix.Count > 0)
+        {
+            resolved = Path.Combine(resolved, suffix.Pop());
+        }
+
+        return Path.GetFullPath(resolved);
     }
 
     /// <summary>

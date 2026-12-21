@@ -7,7 +7,8 @@
     <PublishedAppDir Condition="'$(PublishedAppDir)' == ''">$(MSBuildProjectDirectory)\..\..\publish\win-x64</PublishedAppDir>
     <AppIconPath>$(MSBuildProjectDirectory)\..\..\src\UsbRepair.App\Assets\UsbRepair.ico</AppIconPath>
     <ReadmePath>$(MSBuildProjectDirectory)\..\..\README.md</ReadmePath>
-    <DefineConstants>ProductVersion=$(Version);PublishedAppDir=$(PublishedAppDir);AppIconPath=$(AppIconPath);ReadmePath=$(ReadmePath)</DefineConstants>
+    <UserGuidePath>$(MSBuildProjectDirectory)\..\..\UserGuide.md</UserGuidePath>
+    <DefineConstants>ProductVersion=$(Version);PublishedAppDir=$(PublishedAppDir);AppIconPath=$(AppIconPath);ReadmePath=$(ReadmePath);UserGuidePath=$(UserGuidePath)</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>

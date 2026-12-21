@@ -98,7 +98,8 @@ public sealed record FormatRequest(
     string VolumeLabel,
     bool QuickFormat,
     string ConfirmationToken,
-    bool AllowFat32Over32GbOverride = false);
+    bool AllowFat32Over32GbOverride = false,
+    uint? AllocationUnitSizeBytes = null);
 
 public sealed record WipeDiskRequest(
     DriveIdentity Target,
@@ -106,4 +107,5 @@ public sealed record WipeDiskRequest(
     string VolumeLabel,
     bool UseGpt,
     string ConfirmationToken,
-    bool AllowFat32Over32GbOverride = false);
+    bool AllowFat32Over32GbOverride = false,
+    uint? AllocationUnitSizeBytes = null);

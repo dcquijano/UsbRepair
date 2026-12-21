@@ -188,7 +188,8 @@ internal sealed class FakeStorageOperations : IStorageOperations
         string volumeLabel,
         bool quickFormat,
         IProgress<string> output,
-        CancellationToken ct)
+        CancellationToken ct,
+        uint? allocationUnitSizeBytes = null)
     {
         FormatCalls.Add((volume, fileSystem, volumeLabel, quickFormat));
         if (FormatHandler is not null)
@@ -205,7 +206,8 @@ internal sealed class FakeStorageOperations : IStorageOperations
         string volumeLabel,
         bool useGpt,
         IProgress<string> output,
-        CancellationToken ct)
+        CancellationToken ct,
+        uint? allocationUnitSizeBytes = null)
     {
         WipeCalls.Add((volume, fileSystem, volumeLabel, useGpt));
         if (WipeHandler is not null)

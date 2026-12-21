@@ -18,6 +18,7 @@ public sealed class FormatConfirmDialog : Form
     private readonly bool _isDiskWipe;
 
     private readonly ComboBox _fileSystemCombo;
+    private readonly ComboBox _allocationUnitCombo;
     private readonly Label _fileSystemHintLabel;
     private readonly TextBox _labelBox;
     private readonly CheckBox _quickOrGptCheckBox;
@@ -46,7 +47,7 @@ public sealed class FormatConfirmDialog : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(575, 485);
+        ClientSize = new Size(575, 520);
         Font = TrackFont(new Font("Segoe UI", 9.5f));
 
         var root = new TableLayoutPanel
@@ -54,7 +55,7 @@ public sealed class FormatConfirmDialog : Form
             Dock = DockStyle.Fill,
             Padding = new Padding(16),
             ColumnCount = 2,
-            RowCount = 10,
+            RowCount = 11,
             AutoSize = false,
         };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 145));
@@ -141,6 +142,23 @@ public sealed class FormatConfirmDialog : Form
         _labelBox.TextChanged += (_, _) => UpdateValidationState();
         root.Controls.Add(_labelBox, 1, 5);
 
+        root.Controls.Add(new Label { Text = "Cluster Size:", Anchor = AnchorStyles.Left, AutoSize = true }, 0, 6);
+        _allocationUnitCombo = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Dock = DockStyle.Fill,
+        };
+        _allocationUnitCombo.Items.AddRange([
+            "Default (Recommended)",
+            "4 KB (4096 bytes)",
+            "16 KB (16384 bytes)",
+            "32 KB (32768 bytes)",
+            "64 KB (65536 bytes)",
+            "128 KB (131072 bytes)",
+        ]);
+        _allocationUnitCombo.SelectedIndex = 0;
+        root.Controls.Add(_allocationUnitCombo, 1, 6);
+
         _quickOrGptCheckBox = new CheckBox
         {
             AutoSize = true,
@@ -150,7 +168,7 @@ public sealed class FormatConfirmDialog : Form
                 : "Quick Format (uncheck for full zero-fill format)",
             Margin = new Padding(0, 6, 0, 10),
         };
-        root.Controls.Add(_quickOrGptCheckBox, 0, 6);
+        root.Controls.Add(_quickOrGptCheckBox, 0, 7);
         root.SetColumnSpan(_quickOrGptCheckBox, 2);
 
         var expectedToken = GetExpectedConfirmationDisplay();
@@ -161,7 +179,7 @@ public sealed class FormatConfirmDialog : Form
             AutoSize = true,
             Margin = new Padding(0, 4, 0, 4),
         };
-        root.Controls.Add(confirmPrompt, 0, 7);
+        root.Controls.Add(confirmPrompt, 0, 8);
         root.SetColumnSpan(confirmPrompt, 2);
 
         _confirmBox = new TextBox
@@ -170,7 +188,7 @@ public sealed class FormatConfirmDialog : Form
             PlaceholderText = expectedToken,
         };
         _confirmBox.TextChanged += (_, _) => UpdateValidationState();
-        root.Controls.Add(_confirmBox, 0, 8);
+        root.Controls.Add(_confirmBox, 0, 9);
         root.SetColumnSpan(_confirmBox, 2);
 
         _validationHintLabel = new Label
@@ -223,7 +241,7 @@ public sealed class FormatConfirmDialog : Form
         footerRow.Controls.Add(_validationHintLabel, 0, 0);
         footerRow.Controls.Add(buttonPanel, 1, 0);
 
-        root.Controls.Add(footerRow, 0, 9);
+        root.Controls.Add(footerRow, 0, 10);
         root.SetColumnSpan(footerRow, 2);
 
         Controls.Add(root);
@@ -240,6 +258,16 @@ public sealed class FormatConfirmDialog : Form
         1 => TargetFileSystem.Ntfs,
         2 => TargetFileSystem.Fat32,
         _ => TargetFileSystem.ExFat,
+    };
+
+    private uint? SelectedAllocationUnitSize => _allocationUnitCombo.SelectedIndex switch
+    {
+        1 => 4096u,
+        2 => 16384u,
+        3 => 32768u,
+        4 => 65536u,
+        5 => 131072u,
+        _ => null,
     };
 
     private string GetExpectedConfirmationDisplay()
@@ -311,11 +339,11 @@ public sealed class FormatConfirmDialog : Form
 
         if (_isDiskWipe)
         {
-            WipeResult = new WipeDialogResult(fs, label, _quickOrGptCheckBox.Checked, _confirmBox.Text.Trim());
+            WipeResult = new WipeDialogResult(fs, label, _quickOrGptCheckBox.Checked, _confirmBox.Text.Trim(), SelectedAllocationUnitSize);
         }
         else
         {
-            FormatResult = new FormatDialogResult(fs, label, _quickOrGptCheckBox.Checked, _confirmBox.Text.Trim());
+            FormatResult = new FormatDialogResult(fs, label, _quickOrGptCheckBox.Checked, _confirmBox.Text.Trim(), SelectedAllocationUnitSize);
         }
 
         DialogResult = DialogResult.OK;

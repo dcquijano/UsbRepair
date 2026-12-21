@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 using UsbRepair.Core.Interfaces;
@@ -223,6 +224,8 @@ public sealed class RawDiskImager : IDiskImager
         var stopwatch = Stopwatch.StartNew();
         ulong bytesThisSession = 0;
         var consecutiveBadSectors = 0;
+        var pass1FailedSectors = new List<(ulong Offset, int Length, string? Error)>();
+        var recoveredOnSecondPass = 0;
         string? abortReason = null;
 
         try
@@ -233,7 +236,7 @@ public sealed class RawDiskImager : IDiskImager
             using var destStream = new FileStream(
                 destPath,
                 resuming ? FileMode.OpenOrCreate : FileMode.Create,
-                FileAccess.Write,
+                FileAccess.ReadWrite,
                 FileShare.None,
                 bufferSize: Math.Min(chunkSize, 1024 * 1024),
                 FileOptions.SequentialScan);
@@ -352,7 +355,8 @@ public sealed class RawDiskImager : IDiskImager
                             ct.ThrowIfCancellationRequested();
 
                             var sectorLen = (int)Math.Min(sectorSize, chunkEnd - offset);
-                            var recovered = TryReadSingleSectorWithRetry(reader, offset, sectorBuffer, sectorLen, out var sectorErr, out var isFatalDisconnect);
+                            var attempts = request.TwoPassRescue ? 1 : 2;
+                            var recovered = TryReadSingleSectorWithRetry(reader, offset, sectorBuffer, sectorLen, attempts, out var sectorErr, out var isFatalDisconnect);
 
                             if (isFatalDisconnect)
                             {
@@ -370,14 +374,21 @@ public sealed class RawDiskImager : IDiskImager
                             {
                                 Array.Clear(sectorBuffer, 0, sectorLen);
                                 destStream.Write(sectorBuffer, 0, sectorLen);
-
-                                badSectorOffsets.Add(offset);
                                 consecutiveBadSectors++;
-                                var lba = offset / sectorSize;
-                                logWriter.WriteLine(
-                                    string.Create(
-                                        CultureInfo.InvariantCulture,
-                                        $"BAD_SECTOR LBA={lba} OffsetBytes={offset} OffsetHex=0x{offset:X} Length={sectorLen} Error={sectorErr}"));
+
+                                if (request.TwoPassRescue)
+                                {
+                                    pass1FailedSectors.Add((offset, sectorLen, sectorErr));
+                                }
+                                else
+                                {
+                                    badSectorOffsets.Add(offset);
+                                    var lba = offset / sectorSize;
+                                    logWriter.WriteLine(
+                                        string.Create(
+                                            CultureInfo.InvariantCulture,
+                                            $"BAD_SECTOR LBA={lba} OffsetBytes={offset} OffsetHex=0x{offset:X} Length={sectorLen} Error={sectorErr}"));
+                                }
 
                                 if (consecutiveBadSectors == MaxConsecutiveBadSectorsBeforeDisconnectCheck &&
                                     !string.IsNullOrWhiteSpace(sourceDevicePath) &&
@@ -418,17 +429,120 @@ public sealed class RawDiskImager : IDiskImager
                     }
                 }
 
+                // Pass 2 (ddrescue-style): retry sectors that failed during the fast pass and patch recoveries in place.
+                if (request.TwoPassRescue && pass1FailedSectors.Count > 0 && abortReason is null)
+                {
+                    output.Report($"[Imaging] Pass 2: Retrying {pass1FailedSectors.Count} unreadable sector(s) with backoff...");
+                    foreach (var (retryOffset, retryLen, firstError) in pass1FailedSectors)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        if (ct.WaitHandle.WaitOne(25))
+                        {
+                            ct.ThrowIfCancellationRequested();
+                        }
+
+                        var recovered = TryReadSingleSectorWithRetry(reader, retryOffset, sectorBuffer, retryLen, maxAttempts: 2, out var retryErr, out var fatal);
+                        if (recovered)
+                        {
+                            destStream.Seek((long)retryOffset, SeekOrigin.Begin);
+                            destStream.Write(sectorBuffer, 0, retryLen);
+                            recoveredOnSecondPass++;
+                            continue;
+                        }
+
+                        badSectorOffsets.Add(retryOffset);
+                        var lba = retryOffset / sectorSize;
+                        logWriter.WriteLine(
+                            string.Create(
+                                CultureInfo.InvariantCulture,
+                                $"BAD_SECTOR LBA={lba} OffsetBytes={retryOffset} OffsetHex=0x{retryOffset:X} Length={retryLen} Error={retryErr ?? firstError}"));
+
+                        if (fatal)
+                        {
+                            abortReason = $"Source device disconnected during pass 2 at offset 0x{retryOffset:X} ({retryErr}).";
+                            output.Report($"[Imaging] ERROR: {abortReason}");
+                            break;
+                        }
+                    }
+
+                    output.Report($"[Imaging] Pass 2 complete: recovered {recoveredOnSecondPass} sector(s); {badSectorOffsets.Count} remain unreadable.");
+                }
+                else if (request.TwoPassRescue && pass1FailedSectors.Count > 0)
+                {
+                    foreach (var (failOffset, failLen, failErr) in pass1FailedSectors)
+                    {
+                        badSectorOffsets.Add(failOffset);
+                        var lba = failOffset / sectorSize;
+                        logWriter.WriteLine(
+                            string.Create(
+                                CultureInfo.InvariantCulture,
+                                $"BAD_SECTOR LBA={lba} OffsetBytes={failOffset} OffsetHex=0x{failOffset:X} Length={failLen} Error={failErr}"));
+                    }
+                }
+
                 destStream.Flush(flushToDisk: true);
+
+                string? imageSha256Hex = null;
+                var isComplete = abortReason is null && offset == totalBytes;
+                if (request.ComputeSha256AfterCompletion && isComplete)
+                {
+                    output.Report("[Imaging] Computing SHA-256 checksum of completed image...");
+                    destStream.Seek(0, SeekOrigin.Begin);
+                    imageSha256Hex = Convert.ToHexString(SHA256.HashData(destStream)).ToLowerInvariant();
+                    logWriter.WriteLine($"# ImageSha256: {imageSha256Hex}");
+                    output.Report($"[Imaging] Image SHA-256: {imageSha256Hex}");
+                }
+
                 logWriter.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{CheckpointPrefix} {offset}"));
                 logWriter.WriteLine($"# FinishedUtc: {DateTimeOffset.UtcNow:O}");
                 logWriter.WriteLine($"# BytesCopied: {offset}");
                 logWriter.WriteLine($"# BadSectorCount: {badSectorOffsets.Count}");
+                if (recoveredOnSecondPass > 0)
+                {
+                    logWriter.WriteLine($"# RecoveredOnSecondPass: {recoveredOnSecondPass}");
+                }
+
                 if (abortReason is not null)
                 {
                     logWriter.WriteLine($"# IncompleteReason: {abortReason}");
                 }
 
                 logWriter.Flush();
+
+                var completedWithBad = badSectorOffsets.Count > 0;
+                string summary;
+                if (!isComplete)
+                {
+                    var detail = abortReason ?? $"Copied {UsbVolumeInfo.FormatBytes(offset)} of {UsbVolumeInfo.FormatBytes(totalBytes)}.";
+                    summary = $"INCOMPLETE IMAGE — DO NOT wipe or format the drive yet! {detail} Resume after reconnecting the device.";
+                }
+                else if (completedWithBad)
+                {
+                    var retryNote = recoveredOnSecondPass > 0 ? $" ({recoveredOnSecondPass} recovered on pass 2)" : string.Empty;
+                    summary = $"Image completed with {badSectorOffsets.Count} unreadable sector(s){retryNote} zero-filled and logged to '{logPath}'.";
+                }
+                else
+                {
+                    var retryNote = recoveredOnSecondPass > 0 ? $" ({recoveredOnSecondPass} recovered on pass 2)" : string.Empty;
+                    summary = $"Clean sector-by-sector image completed ({UsbVolumeInfo.FormatBytes(offset)}){retryNote}.";
+                }
+
+                output.Report($"[Imaging] {summary}");
+
+                return new DiskImageResult(
+                    Succeeded: isComplete,
+                    CompletedWithBadSectors: completedWithBad,
+                    TotalBytes: totalBytes,
+                    BytesCopied: offset,
+                    BadSectorCount: badSectorOffsets.Count,
+                    BadSectorOffsets: badSectorOffsets,
+                    ImagePath: destPath,
+                    BadSectorLogPath: logPath,
+                    Summary: summary,
+                    ResumedFromCheckpoint: resuming,
+                    VolumeLockedForImaging: volumeLocked,
+                    ImageSha256Hex: imageSha256Hex,
+                    RecoveredOnSecondPassCount: recoveredOnSecondPass);
             }
             catch (OperationCanceledException)
             {
@@ -438,38 +552,6 @@ public sealed class RawDiskImager : IDiskImager
                 logWriter.Flush();
                 throw;
             }
-
-            var isComplete = abortReason is null && offset == totalBytes;
-            var completedWithBad = badSectorOffsets.Count > 0;
-            string summary;
-            if (!isComplete)
-            {
-                var detail = abortReason ?? $"Copied {UsbVolumeInfo.FormatBytes(offset)} of {UsbVolumeInfo.FormatBytes(totalBytes)}.";
-                summary = $"INCOMPLETE IMAGE — DO NOT wipe or format the drive yet! {detail} Resume after reconnecting the device.";
-            }
-            else if (completedWithBad)
-            {
-                summary = $"Image completed with {badSectorOffsets.Count} unreadable sector(s) zero-filled and logged to '{logPath}'.";
-            }
-            else
-            {
-                summary = $"Clean sector-by-sector image completed ({UsbVolumeInfo.FormatBytes(offset)}).";
-            }
-
-            output.Report($"[Imaging] {summary}");
-
-            return new DiskImageResult(
-                Succeeded: isComplete,
-                CompletedWithBadSectors: completedWithBad,
-                TotalBytes: totalBytes,
-                BytesCopied: offset,
-                BadSectorCount: badSectorOffsets.Count,
-                BadSectorOffsets: badSectorOffsets,
-                ImagePath: destPath,
-                BadSectorLogPath: logPath,
-                Summary: summary,
-                ResumedFromCheckpoint: resuming,
-                VolumeLockedForImaging: volumeLocked);
         }
         finally
         {
@@ -665,11 +747,22 @@ public sealed class RawDiskImager : IDiskImager
         byte[] sectorBuffer,
         int length,
         out string? errorMessage,
+        out bool isFatalDisconnect) =>
+        TryReadSingleSectorWithRetry(reader, offset, sectorBuffer, length, maxAttempts: 2, out errorMessage, out isFatalDisconnect);
+
+    private static bool TryReadSingleSectorWithRetry(
+        IRawBlockReader reader,
+        ulong offset,
+        byte[] sectorBuffer,
+        int length,
+        int maxAttempts,
+        out string? errorMessage,
         out bool isFatalDisconnect)
     {
         errorMessage = null;
         isFatalDisconnect = false;
-        for (var attempt = 0; attempt < 2; attempt++)
+        var tries = Math.Max(1, maxAttempts);
+        for (var attempt = 0; attempt < tries; attempt++)
         {
             try
             {

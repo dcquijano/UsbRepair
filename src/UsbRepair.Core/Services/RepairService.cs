@@ -180,7 +180,7 @@ public sealed class RepairService
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(output);
 
-        var (live, safety) = await ReverifyTargetAsync(
+        var (live, allVolumes, safety) = await ReverifyTargetWithSnapshotAsync(
             actionName: "CreateDiskImage",
             expected: request.Target,
             requireWritable: false,
@@ -195,7 +195,6 @@ public sealed class RepairService
             return OperationResult.Fail<DiskImageResult>($"Blocked by SafetyGuard: {safety.Summary}");
         }
 
-        var allVolumes = await _driveProvider.EnumerateAllDiskVolumesAsync(ct).ConfigureAwait(false);
         var siblingVolumes = allVolumes
             .Where(v => v.DiskNumber == live.DiskNumber &&
                         string.Equals(v.DiskUniqueId, live.DiskUniqueId, StringComparison.OrdinalIgnoreCase))
@@ -534,7 +533,7 @@ public sealed class RepairService
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(output);
 
-        var (live, safety) = await ReverifyTargetAsync(
+        var (live, allVolumes, safety) = await ReverifyTargetWithSnapshotAsync(
             actionName: "SafeEject",
             expected: target,
             requireWritable: false,
@@ -549,7 +548,6 @@ public sealed class RepairService
             return OperationResult.Fail($"Blocked by SafetyGuard: {safety.Summary}");
         }
 
-        var allVolumes = await _driveProvider.EnumerateAllDiskVolumesAsync(ct).ConfigureAwait(false);
         var siblingVolumes = allVolumes
             .Where(v => v.DiskNumber == live.DiskNumber &&
                         string.Equals(v.DiskUniqueId, live.DiskUniqueId, StringComparison.OrdinalIgnoreCase))
@@ -643,7 +641,7 @@ public sealed class RepairService
         try
         {
             var result = await _storageOperations
-                .FormatVolumeAsync(live, request.FileSystem, validatedLabel, request.QuickFormat, output, ct)
+                .FormatVolumeAsync(live, request.FileSystem, validatedLabel, request.QuickFormat, output, ct, request.AllocationUnitSizeBytes)
                 .ConfigureAwait(false);
 
             await WriteAuditAsync(
@@ -727,7 +725,7 @@ public sealed class RepairService
         try
         {
             var result = await _storageOperations
-                .ClearInitializeAndFormatDiskAsync(live, request.FileSystem, validatedLabel, request.UseGpt, output, ct)
+                .ClearInitializeAndFormatDiskAsync(live, request.FileSystem, validatedLabel, request.UseGpt, output, ct, request.AllocationUnitSizeBytes)
                 .ConfigureAwait(false);
 
             await WriteAuditAsync(
@@ -992,6 +990,73 @@ public sealed class RepairService
         }
 
         return (live, safety);
+    }
+
+    private async Task<(UsbVolumeInfo? Live, IReadOnlyList<UsbVolumeInfo> AllVolumes, SafetyCheckResult Safety)> ReverifyTargetWithSnapshotAsync(
+        string actionName,
+        DriveIdentity expected,
+        bool requireWritable,
+        bool requireVolumeGuid,
+        bool requireDriveLetter,
+        bool blockIfBitLockerLocked,
+        CancellationToken ct)
+    {
+        var all = await _driveProvider.EnumerateAllDiskVolumesAsync(ct).ConfigureAwait(false);
+        var live = MatchVolumeByIdentity(all, expected);
+
+        var safety = _safetyGuard.VerifyBeforeDestructiveAction(
+            expected,
+            live,
+            requireWritable: requireWritable,
+            requireVolumeGuid: requireVolumeGuid,
+            requireDriveLetter: requireDriveLetter,
+            blockIfBitLockerLocked: blockIfBitLockerLocked);
+
+        if (!safety.IsSafe)
+        {
+            await _auditLogger.RecordAsync(new AuditLogEntry(
+                TimestampUtc: _timeProvider.GetUtcNow(),
+                Action: actionName,
+                DiskNumber: live?.DiskNumber ?? expected.DiskNumber,
+                DiskUniqueId: live?.DiskUniqueId ?? expected.DiskUniqueId,
+                DiskSerial: live?.EffectiveSerial ?? expected.SerialNumber,
+                VolumeGuid: live?.VolumeGuid ?? expected.VolumeGuid,
+                DriveLetter: live?.DriveSelector ?? expected.ObservedDriveSelector,
+                CommandSummary: actionName,
+                Outcome: "BlockedBySafetyGuard",
+                Details: safety.Summary), CancellationToken.None).ConfigureAwait(false);
+        }
+
+        return (live, all, safety);
+    }
+
+    private static UsbVolumeInfo? MatchVolumeByIdentity(IReadOnlyList<UsbVolumeInfo> all, DriveIdentity identity)
+    {
+        if (!string.IsNullOrWhiteSpace(identity.VolumeGuid))
+        {
+            var byGuid = all.FirstOrDefault(v =>
+                string.Equals(v.DiskUniqueId, identity.DiskUniqueId, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(v.VolumeGuid, identity.VolumeGuid, StringComparison.OrdinalIgnoreCase));
+            if (byGuid is not null)
+            {
+                return byGuid;
+            }
+        }
+
+        if (identity.PartitionNumber is not null)
+        {
+            var byPart = all.FirstOrDefault(v =>
+                string.Equals(v.DiskUniqueId, identity.DiskUniqueId, StringComparison.OrdinalIgnoreCase) &&
+                v.PartitionNumber == identity.PartitionNumber);
+            if (byPart is not null)
+            {
+                return byPart;
+            }
+        }
+
+        return all.FirstOrDefault(v =>
+            string.Equals(v.DiskUniqueId, identity.DiskUniqueId, StringComparison.OrdinalIgnoreCase) &&
+            v.DiskNumber == identity.DiskNumber);
     }
 
     private Task WriteAuditAsync(

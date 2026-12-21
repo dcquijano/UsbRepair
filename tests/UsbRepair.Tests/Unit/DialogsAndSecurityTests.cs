@@ -30,6 +30,24 @@ public sealed class DialogsAndSecurityTests
     }
 
     [Fact]
+    public void Win32AuthenticodeVerifier_ExtractsSignerSubjectAndThumbprintFromSignedSystemDll()
+    {
+        var kernel32 = Path.Combine(Environment.SystemDirectory, "kernel32.dll");
+        if (!File.Exists(kernel32))
+        {
+            return;
+        }
+
+        var verifier = new Win32AuthenticodeVerifier();
+        var result = verifier.VerifyFile(kernel32);
+
+        Assert.Equal(AuthenticodeStatus.ValidSignature, result.Status);
+        Assert.False(string.IsNullOrWhiteSpace(result.SignerSubject));
+        Assert.False(string.IsNullOrWhiteSpace(result.SignerThumbprint));
+        Assert.Equal(40, result.SignerThumbprint!.Length);
+    }
+
+    [Fact]
     public void MainForm_DoesNotAutoSelectDifferentDriveWhenSelectedDriveDisappears()
     {
         RunOnStaThread(() =>

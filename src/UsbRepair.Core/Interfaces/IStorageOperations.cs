@@ -40,7 +40,8 @@ public interface IStorageOperations
         string volumeLabel,
         bool quickFormat,
         IProgress<string> output,
-        CancellationToken ct);
+        CancellationToken ct,
+        uint? allocationUnitSizeBytes = null);
 
     Task<StorageOperationResult> ClearInitializeAndFormatDiskAsync(
         UsbVolumeInfo volume,
@@ -48,7 +49,8 @@ public interface IStorageOperations
         string volumeLabel,
         bool useGpt,
         IProgress<string> output,
-        CancellationToken ct);
+        CancellationToken ct,
+        uint? allocationUnitSizeBytes = null);
 
     /// <summary>
     /// Clears the software read-only attribute on a disk via <c>MSFT_Disk.SetAttributes(IsReadOnly: false)</c>

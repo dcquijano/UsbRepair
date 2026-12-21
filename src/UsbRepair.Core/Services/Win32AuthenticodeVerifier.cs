@@ -36,17 +36,16 @@ public sealed class Win32AuthenticodeVerifier : IAuthenticodeVerifier
         }
 
         var fullPath = Path.GetFullPath(filePath);
-        var status = InvokeWinVerifyTrust(fullPath, cacheOnlyRevocation: false);
+        var (status, subject, thumbprint) = InvokeWinVerifyTrust(fullPath, cacheOnlyRevocation: false);
 
         // If online CRL/OCSP is unreachable (e.g., offline technician PC), retry with cached revocation data.
         if (status == CryptERevocationOffline)
         {
-            status = InvokeWinVerifyTrust(fullPath, cacheOnlyRevocation: true);
+            (status, subject, thumbprint) = InvokeWinVerifyTrust(fullPath, cacheOnlyRevocation: true);
         }
 
         if (status == 0)
         {
-            var (subject, thumbprint) = TryReadSignerInfo(fullPath);
             return new AuthenticodeCheckResult(
                 AuthenticodeStatus.ValidSignature,
                 string.IsNullOrWhiteSpace(subject)
@@ -68,7 +67,9 @@ public sealed class Win32AuthenticodeVerifier : IAuthenticodeVerifier
             $"Authenticode signature verification failed (WinVerifyTrust 0x{status:X8}).");
     }
 
-    private static uint InvokeWinVerifyTrust(string fullPath, bool cacheOnlyRevocation)
+    private static (uint Status, string? Subject, string? Thumbprint) InvokeWinVerifyTrust(
+        string fullPath,
+        bool cacheOnlyRevocation)
     {
         var fileInfoPtr = IntPtr.Zero;
         try
@@ -101,10 +102,17 @@ public sealed class Win32AuthenticodeVerifier : IAuthenticodeVerifier
             var action = ActionGenericVerifyV2;
             var status = unchecked((uint)WinVerifyTrust(IntPtr.Zero, ref action, ref data));
 
+            string? subject = null;
+            string? thumbprint = null;
+            if (status == 0 && data.hWVTStateData != IntPtr.Zero)
+            {
+                (subject, thumbprint) = TryExtractSignerFromStateData(data.hWVTStateData);
+            }
+
             // Always close the WinTrust state handle cleanly.
             data.dwStateAction = WtdStateActionClose;
             _ = WinVerifyTrust(IntPtr.Zero, ref action, ref data);
-            return status;
+            return (status, subject, thumbprint);
         }
         finally
         {
@@ -116,14 +124,47 @@ public sealed class Win32AuthenticodeVerifier : IAuthenticodeVerifier
         }
     }
 
-    private static (string? Subject, string? Thumbprint) TryReadSignerInfo(string filePath)
+    private static (string? Subject, string? Thumbprint) TryExtractSignerFromStateData(IntPtr stateData)
     {
         try
         {
-            using var cert = X509CertificateLoader.LoadCertificateFromFile(filePath);
+            var provData = WTHelperProvDataFromStateData(stateData);
+            if (provData == IntPtr.Zero)
+            {
+                return (null, null);
+            }
+
+            var signer = WTHelperGetProvSignerFromChain(provData, idxSigner: 0, fCounterSigner: false, idxCounterSigner: 0);
+            if (signer == IntPtr.Zero)
+            {
+                return (null, null);
+            }
+
+            var provCertPtr = WTHelperGetProvCertFromChain(signer, idxCert: 0);
+            if (provCertPtr == IntPtr.Zero)
+            {
+                return (null, null);
+            }
+
+            var provCert = Marshal.PtrToStructure<CryptProviderCert>(provCertPtr);
+            if (provCert.pCert == IntPtr.Zero)
+            {
+                return (null, null);
+            }
+
+            // Copy certificate bytes so we don't take ownership of WinTrust's PCCERT_CONTEXT.
+            var certContext = Marshal.PtrToStructure<CertContext>(provCert.pCert);
+            if (certContext.pbCertEncoded == IntPtr.Zero || certContext.cbCertEncoded == 0)
+            {
+                return (null, null);
+            }
+
+            var rawBytes = new byte[certContext.cbCertEncoded];
+            Marshal.Copy(certContext.pbCertEncoded, rawBytes, 0, rawBytes.Length);
+            using var cert = X509CertificateLoader.LoadCertificate(rawBytes);
             return (cert.Subject, cert.Thumbprint);
         }
-        catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or IOException)
+        catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or EntryPointNotFoundException or AccessViolationException)
         {
             return (null, null);
         }
@@ -135,6 +176,39 @@ public sealed class Win32AuthenticodeVerifier : IAuthenticodeVerifier
         IntPtr hwnd,
         ref Guid pgActionID,
         ref WinTrustData pWVTData);
+
+    [DllImport("wintrust.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern IntPtr WTHelperProvDataFromStateData(IntPtr hStateData);
+
+    [DllImport("wintrust.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern IntPtr WTHelperGetProvSignerFromChain(
+        IntPtr pProvData,
+        uint idxSigner,
+        [MarshalAs(UnmanagedType.Bool)] bool fCounterSigner,
+        uint idxCounterSigner);
+
+    [DllImport("wintrust.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern IntPtr WTHelperGetProvCertFromChain(
+        IntPtr pSgnr,
+        uint idxCert);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CryptProviderCert
+    {
+        public uint cbStruct;
+        public IntPtr pCert;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CertContext
+    {
+        public uint dwCertEncodingType;
+        public IntPtr pbCertEncoded;
+        public uint cbCertEncoded;
+    }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct WinTrustFileInfo

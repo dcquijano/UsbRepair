@@ -92,7 +92,7 @@ public sealed class MainPresenter : IDisposable
             }
 
             var processPath = _currentProcessPathProvider();
-            var preferMsi = GitHubAppUpdater.IsInstalledUnderProgramFiles(processPath) &&
+            var preferMsi = GitHubAppUpdater.IsMsiInstalledProcess(processPath) &&
                             !string.IsNullOrWhiteSpace(check.Update.MsiDownloadUrl);
 
             if (!_view.ConfirmInstallUpdate(_currentVersion, check.Update, preferMsi))
@@ -441,7 +441,8 @@ public sealed class MainPresenter : IDisposable
             FileSystem: dialogResult.FileSystem,
             VolumeLabel: dialogResult.VolumeLabel,
             QuickFormat: dialogResult.QuickFormat,
-            ConfirmationToken: dialogResult.ConfirmationToken);
+            ConfirmationToken: dialogResult.ConfirmationToken,
+            AllocationUnitSizeBytes: dialogResult.AllocationUnitSizeBytes);
 
         await RunGuardedAsync($"Formatting {selected.DriveSelector ?? $"Disk {selected.DiskNumber}"} as {dialogResult.FileSystem.ToStorageName()}...", async ct =>
         {
@@ -484,7 +485,8 @@ public sealed class MainPresenter : IDisposable
             FileSystem: dialogResult.FileSystem,
             VolumeLabel: dialogResult.VolumeLabel,
             UseGpt: dialogResult.UseGpt,
-            ConfirmationToken: dialogResult.ConfirmationToken);
+            ConfirmationToken: dialogResult.ConfirmationToken,
+            AllocationUnitSizeBytes: dialogResult.AllocationUnitSizeBytes);
 
         await RunGuardedAsync($"Wiping and reinitializing Disk {selected.DiskNumber}...", async ct =>
         {
@@ -546,7 +548,9 @@ public sealed class MainPresenter : IDisposable
             Target: selected.ToIdentity(),
             DestinationImagePath: destPath,
             ImageWholeDisk: imageWholeDisk,
-            ResumeFromExisting: resumeExisting);
+            ResumeFromExisting: resumeExisting,
+            TwoPassRescue: true,
+            ComputeSha256AfterCompletion: true);
 
         var result = await _repairService
             .CreateDiskImageAsync(request, _logProgress, _percentProgress, ct)

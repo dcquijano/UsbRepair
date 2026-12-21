@@ -237,9 +237,11 @@ public sealed class Win32DeviceEjector : IDeviceEjector
                         continue;
                     }
 
-                    // Walk up to the parent USB device node if available, otherwise eject the disk node itself.
+                    // Walk up to the parent USB bridge ONLY when it has a single child device,
+                    // so ejecting one slot of a multi-slot card reader won't disconnect sibling slots.
                     var targetDevInst = devInfoData.DevInst;
-                    if (CM_Get_Parent(out var parentDevInst, devInfoData.DevInst, 0) == CrSuccess)
+                    if (CM_Get_Parent(out var parentDevInst, devInfoData.DevInst, 0) == CrSuccess &&
+                        IsSingleChildDevice(parentDevInst))
                     {
                         targetDevInst = parentDevInst;
                     }
@@ -363,9 +365,28 @@ public sealed class Win32DeviceEjector : IDeviceEjector
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetupDiDestroyDeviceInfoList(IntPtr deviceInfoSet);
 
+    private static bool IsSingleChildDevice(uint parentDevInst)
+    {
+        if (CM_Get_Child(out var firstChild, parentDevInst, 0) != CrSuccess)
+        {
+            return false;
+        }
+
+        // If a sibling exists, the parent hosts multiple devices (e.g., multi-slot card reader / multi-LUN dock).
+        return CM_Get_Sibling(out _, firstChild, 0) != CrSuccess;
+    }
+
     [DllImport("cfgmgr32.dll")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern int CM_Get_Parent(out uint pdnDevInst, uint dnDevInst, uint ulFlags);
+
+    [DllImport("cfgmgr32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern int CM_Get_Child(out uint pdnDevInst, uint dnDevInst, uint ulFlags);
+
+    [DllImport("cfgmgr32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern int CM_Get_Sibling(out uint pdnDevInst, uint dnDevInst, uint ulFlags);
 
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

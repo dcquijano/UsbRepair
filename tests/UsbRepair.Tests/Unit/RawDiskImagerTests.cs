@@ -186,6 +186,46 @@ public sealed class RawDiskImagerTests : IDisposable
         Assert.All(seenOffsets, off => Assert.Equal(0UL, off % sectorSize));
     }
 
+    [Fact]
+    public async Task CreateImageAsync_TwoPassRescueRecoversTransientSectorAndComputesSha256()
+    {
+        const uint sectorSize = 512;
+        var sourceData = new byte[sectorSize * 16]; // 8 KiB
+        for (var s = 0; s < 16; s++)
+        {
+            Array.Fill(sourceData, (byte)(s + 20), s * (int)sectorSize, (int)sectorSize);
+        }
+
+        var usb = TestVolumes.SafeUsbFlash(driveLetter: 'E', sizeBytes: (ulong)sourceData.Length);
+        var imagePath = Path.Combine(_tempDir, "twopass.img");
+        var logPath = Path.Combine(_tempDir, "twopass.img.badsectors.log");
+
+        var imager = new RawDiskImager((_, _, _) => new TransientBadSectorReader(sourceData, sectorSize, transientLba: 5));
+
+        var result = await imager.CreateImageAsync(
+            usb,
+            new DiskImageRequest(
+                usb.ToIdentity(),
+                imagePath,
+                logPath,
+                ChunkSizeBytes: 4096,
+                ImageWholeDisk: true,
+                TwoPassRescue: true,
+                ComputeSha256AfterCompletion: true),
+            new SyncProgress<string>(),
+            new SyncProgress<double>(),
+            CancellationToken.None);
+
+        Assert.True(result.Succeeded, result.Summary);
+        Assert.Equal(0, result.BadSectorCount);
+        Assert.Equal(1, result.RecoveredOnSecondPassCount);
+        Assert.Equal(sourceData, await File.ReadAllBytesAsync(imagePath));
+
+        var expectedSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(sourceData)).ToLowerInvariant();
+        Assert.Equal(expectedSha, result.ImageSha256Hex);
+        Assert.Contains($"# ImageSha256: {expectedSha}", await File.ReadAllTextAsync(logPath), StringComparison.Ordinal);
+    }
+
     public void Dispose()
     {
         try
@@ -294,6 +334,33 @@ public sealed class RawDiskImagerTests : IDisposable
                 available = 700; // Intentionally unaligned short read
             }
 
+            Buffer.BlockCopy(data, (int)offset, buffer, 0, available);
+            return available;
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class TransientBadSectorReader(byte[] data, uint sectorSize, ulong transientLba) : IRawBlockReader
+    {
+        private int _lbaFailuresRemaining = 2; // Fail chunk read + pass 1 single-sector read, succeed on pass 2!
+
+        public ulong TotalBytes => (ulong)data.Length;
+        public uint SectorSize => sectorSize;
+
+        public int ReadAt(ulong offset, byte[] buffer, int count)
+        {
+            var startLba = offset / sectorSize;
+            var endLba = (offset + (ulong)count - 1) / sectorSize;
+            if (_lbaFailuresRemaining > 0 && transientLba >= startLba && transientLba <= endLba)
+            {
+                _lbaFailuresRemaining--;
+                throw new IOException($"Transient read error at LBA {transientLba}");
+            }
+
+            var available = Math.Min(count, data.Length - (int)offset);
             Buffer.BlockCopy(data, (int)offset, buffer, 0, available);
             return available;
         }

@@ -373,6 +373,8 @@ public sealed partial class GitHubAppUpdater : IAppUpdater, IDisposable
                     Message: authFailMsg);
             }
 
+            PruneOldStagingDirectories(keepDirectory: versionStagingDir);
+
             var okMsg = $"Downloaded and verified {safeFileName} (SHA-256: {actualHash[..16]}... | {authCheck.Status}).";
             output.Report($"[Updater] {okMsg}");
             return new UpdateDownloadResult(
@@ -490,6 +492,87 @@ public sealed partial class GitHubAppUpdater : IAppUpdater, IDisposable
         var pfx86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
 
         return IsUnderDirectory(full, pf) || IsUnderDirectory(full, pfx86);
+    }
+
+    /// <summary>
+    /// Detects whether <paramref name="processPath"/> is running from the installed MSI location
+    /// (including custom folders chosen via <c>ConfigurableDirectory="INSTALLFOLDER"</c>).
+    /// </summary>
+    public static bool IsMsiInstalledProcess(string? processPath)
+    {
+        if (string.IsNullOrWhiteSpace(processPath))
+        {
+            return false;
+        }
+
+        if (IsInstalledUnderProgramFiles(processPath))
+        {
+            return true;
+        }
+
+        try
+        {
+            var fullProcessPath = Path.GetFullPath(processPath);
+            using var uninstallRoot = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall");
+            if (uninstallRoot is null)
+            {
+                return false;
+            }
+
+            foreach (var subKeyName in uninstallRoot.GetSubKeyNames())
+            {
+                using var subKey = uninstallRoot.OpenSubKey(subKeyName);
+                var displayName = subKey?.GetValue("DisplayName") as string;
+                if (!string.Equals(displayName, "USB Repair Tool", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var installLocation = subKey?.GetValue("InstallLocation") as string;
+                if (!string.IsNullOrWhiteSpace(installLocation) && IsUnderDirectory(fullProcessPath, installLocation))
+                {
+                    return true;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+        {
+        }
+
+        return false;
+    }
+
+    private void PruneOldStagingDirectories(string keepDirectory)
+    {
+        try
+        {
+            if (!Directory.Exists(_stagingRootDirectory))
+            {
+                return;
+            }
+
+            var keepFull = Path.GetFullPath(keepDirectory);
+            foreach (var dir in Directory.EnumerateDirectories(_stagingRootDirectory, "v*"))
+            {
+                var full = Path.GetFullPath(dir);
+                if (string.Equals(full, keepFull, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    Directory.Delete(full, recursive: true);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 
     private static bool IsUnderDirectory(string fullFilePath, string? directory)

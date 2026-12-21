@@ -161,6 +161,7 @@ public sealed class ProcessRunner : IProcessRunner
     {
         try
         {
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
             var oemCodePage = CultureInfo.CurrentCulture.TextInfo.OEMCodePage;
             return Encoding.GetEncoding(oemCodePage);
         }

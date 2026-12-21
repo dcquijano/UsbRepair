@@ -107,6 +107,18 @@ public sealed class UnhideServiceTests : IDisposable
         Assert.DoesNotContain(plan.SuspiciousShortcuts, s => s.EndsWith("Benign.lnk", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public void IsSuspiciousShortcutFile_FlagsExplorerHiddenFolderShortcut()
+    {
+        var lnkPath = Path.Combine(_tempRoot, "Worm.lnk");
+        var bytes = new byte[64];
+        bytes[0] = 0x4C;
+        System.Text.Encoding.ASCII.GetBytes("explorer.exe /root, hidden").CopyTo(bytes, 8);
+        File.WriteAllBytes(lnkPath, bytes);
+
+        Assert.True(UnhideService.IsSuspiciousShortcutFile(lnkPath));
+    }
+
     public void Dispose()
     {
         try
