@@ -137,7 +137,7 @@
       </Component>
     </ComponentGroup>
 
-    <!-- Start Menu launch + uninstall shortcuts (HKLM KeyPath for per-machine multi-user hygiene) -->
+    <!-- Start Menu launch + uninstall shortcuts (uses HKCU RegistryValue as KeyPath per MSI ICE38/ICE43/ICE57) -->
     <ComponentGroup Id="StartMenuShortcutComponents" Directory="AppStartMenuFolder">
       <Component Id="StartMenuShortcutComponent" Guid="4B71A3C9-38F0-4E12-A2D7-2C71E5A9B832">
         <Shortcut Id="StartMenuShortcut"
@@ -153,8 +153,8 @@
                   Arguments="/x [ProductCode]"
                   Icon="UsbRepairIcon.exe" />
         <RemoveFolder Id="RemoveStartMenuFolder" On="uninstall" />
-        <RegistryValue Root="HKLM"
-                       Key="SOFTWARE\UsbRepair"
+        <RegistryValue Root="HKCU"
+                       Key="Software\UsbRepair"
                        Name="StartMenuShortcutInstalled"
                        Type="integer"
                        Value="1"
@@ -171,8 +171,8 @@
                   Target="[INSTALLFOLDER]UsbRepair.exe"
                   WorkingDirectory="INSTALLFOLDER"
                   Icon="UsbRepairIcon.exe" />
-        <RegistryValue Root="HKLM"
-                       Key="SOFTWARE\UsbRepair"
+        <RegistryValue Root="HKCU"
+                       Key="Software\UsbRepair"
                        Name="DesktopShortcutInstalled"
                        Type="integer"
                        Value="1"
