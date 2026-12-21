@@ -4,6 +4,46 @@ All notable changes to **USB Repair Tool** (developed by **Darius Q. Cumpio**) a
 
 The format follows [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] - 2026-12-21
+
+### USB Repair Tool v1.3.0 — Data-Safety Hardening, Updater Security & Reliability Overhaul
+
+Comprehensive data-safety, security, reliability, and UX hardening release.
+
+#### Security
+- **Validated Redirects & Bounded Downloads (`GitHubAppUpdater`)**: Disabled `AllowAutoRedirect` and validated every redirect hop against the GitHub HTTPS host allowlist before connecting; capped release JSON (`2 MiB`) and `SHA256SUMS.txt` (`256 KiB`) downloads.
+- **Secure Update Staging & TOCTOU Protection**: Moved updater staging out of shared `%TEMP%` to ACL-restricted `%ProgramData%\UsbRepair\Updates` (with `%LocalAppData%` fallback) and re-verified SHA-256 right before launch.
+- **Authenticode Revocation & Signer Pinning**: Enabled full-chain revocation checks (with offline cache-only fallback) and added optional publisher certificate thumbprint pinning.
+- **Full System Paths for Elevated Processes**: Invoked `chkdsk.exe` and `explorer.exe` via explicit Windows system paths (with `ArgumentList` for Explorer) to prevent `PATH` hijacking.
+- **CI/CD & Signing Hardening**: Eliminated `${{ ... }}` interpolation inside PowerShell scripts in `release.yml`, enforced tag-vs-`Directory.Build.props` version parity, filtered MSI staging by version, and imported PFX certificates temporarily into `Cert:\CurrentUser\My` instead of passing `-p` on the `signtool` command line.
+- **Symlink/Reparse Ancestor Checks (`UnhideService`)**: Re-verifies ancestor directories for reparse points before modifying attributes or deleting flagged `.lnk` clones.
+
+#### Fixed
+- **Incomplete Disk Image Safety (`RawDiskImager`)**: Early EOF (`0` bytes read) or `offset != totalBytes` now fails explicitly with an `INCOMPLETE IMAGE` warning instead of reporting success.
+- **Resume Source Verification**: `.badsectors.log` now records `# DiskUniqueId:` and `# SerialNumber:` and refuses to resume if source, unique ID, total size, or sector size mismatches.
+- **Short Reads & Disconnect Handling**: Keeps offsets sector-aligned on unaligned short reads, aborts cleanly on device-disconnect Win32 errors instead of flooding the bad-sector log, checks the FAT32 4 GB single-file limit, and locks all mounted sibling volumes on whole-disk imaging.
+- **Same-Disk Imaging Guard (`InputValidator`)**: Now blocks extended-length paths (`\\?\X:\`), loopback admin shares (`\\localhost\X$\`), symlinks/junctions, and sibling partitions on the same physical disk.
+- **Deep Scan Without Drive Letter (`RepairService`)**: Returns a clean failure instead of throwing an unhandled `ArgumentException`.
+- **Safe Drive Selection (`MainForm`)**: No longer auto-selects a different USB drive when the previously selected drive disconnects.
+- **Program Files Prefix & Portable Swap Rollback (`GitHubAppUpdater`)**: Required a trailing directory separator in `IsInstalledUnderProgramFiles` and fixed portable self-update rollback to restore `.bak` on mid-copy failures.
+- **WMI Async Race & Disposal (`WmiStorageOperations`)**: Synchronized `resultObject` with `Interlocked.Exchange`, waited briefly for WMI cancellation unwind before disposing, and disposed unmatched WMI results.
+- **Defender Status & Version Sorting (`DefenderMalwareScanner`)**: Mapped exit code `2` to `ThreatsDetected` (instead of assuming remediation) and sorted Defender Platform versions using `Version.TryParse`.
+- **`SpotFix` Escalation & `PartitionNumber` Guard**: Escalates `SpotFix` returning `NeedOfflineScanAndFix` to `OfflineScanAndFix`, checks `PartitionNumber` when `VolumeGuid` is missing, and honors `AllowFat32Over32GbOverride` consistently on disk wipes.
+
+#### Improved
+- **Multi-Volume Safe Eject (`Win32DeviceEjector`)**: Flushes, locks, and dismounts all sibling volumes on the disk and attempts `CM_Request_Device_Eject` PnP eject for USB SSDs/HDDs, with cancel-aware wait handling.
+- **Subfolder & Header-Aware Shortcut Detection (`UnhideService`)**: Scans subfolders for shortcut-virus `.lnk` clones and inspects Shell Link headers/targets to cut false positives on benign shortcuts.
+- **Console OEM Encoding (`ProcessRunner`)**: Decodes Windows console output using the system OEM code page with UTF-8 fallback.
+- **App Lifecycle & UI Polish**: Added single-instance `Mutex` and global crash logging (`%LocalAppData%\UsbRepair\crash.log`), deferred form close until active cancel finishes, filtered `WM_DEVICECHANGE` to volume/device-interface arrival & removal, capped `_logBox` size, preserved focused button hints on `MouseLeave`, added whole-disk vs. single-volume imaging prompt, made `AuditLogViewerDialog` load asynchronously with double-click detail/clipboard view, and disposed custom `Font` instances across forms/dialogs.
+- **Code Quality & Tests**: Extracted shared `WmiPropertyReader`, added XPlat code coverage upload in CI, and expanded unit tests to **86 passing tests** (including `DialogsAndSecurityTests`, incomplete/mismatched imaging tests, redirect blocking, and signer pinning).
+
+#### Downloads
+- **`UsbRepair-1.3.0-win-x64.msi`** — Windows 10/11 (64-bit) MSI installer.
+- **`UsbRepair.exe`** — Portable self-contained single-file 64-bit Windows executable.
+- **`SHA256SUMS.txt`** — SHA-256 checksums for verifying download integrity.
+
+**Developed by Darius Q. Cumpio**
+
 ## [1.2.0] - 2026-12-12
 
 ### USB Repair Tool v1.2.0 — Auto-Detect, Safe Eject, Resumable Imaging & Audit Viewer
