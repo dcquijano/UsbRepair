@@ -4,6 +4,25 @@ All notable changes to **USB Repair Tool** (developed by **Darius Q. Cumpio**) a
 
 The format follows [Semantic Versioning](https://semver.org/).
 
+## [1.4.1] - 2026-12-21
+
+### USB Repair Tool v1.4.1 — Safe Eject, Repair Fallback & High-DPI Button Clipping Fix
+
+Patch release fixing three real-world bugs discovered in testing on Windows 11.
+
+#### Fixed
+- **Safe Eject `Parameter 'access'` Error (`Win32DeviceEjector`)**: Replaced `File.OpenHandle(..., access: 0, ...)` (which throws `ArgumentOutOfRangeException` on .NET 10) with direct `kernel32.dll!CreateFileW(..., dwDesiredAccess: 0, ...)` for `IOCTL_STORAGE_GET_DEVICE_NUMBER`.
+- **Safe Eject on Unallocated / 0 B / Unmounted USB Drives (`Win32DeviceEjector`)**: Falls back to OS-level PnP eject (`CM_Request_Device_Eject`) by `DiskNumber` when a USB disk has no mounted drive letter or Volume GUID.
+- **`MSFT_Volume.Repair (Scan)` `Unknown` Status (`WmiStorageOperations` / `RepairService` / `RepairModels`)**: Added `VolumeRepairStatus.ScanNotSupported = 14`, logged the raw `Output` code when unrecognized, and automatically falls back to read-only `chkdsk X:` (or `chkdsk X: /f /x` for offline/repair flows) when `MSFT_Volume.Repair` returns `Unknown` or `ScanNotSupported` even with `ReturnValue = 0`.
+- **Clipped Button Labels at High DPI (`MainForm`)**: Enabled `AutoSize = true` (`GrowAndShrink`) with padding and `MinimumSize` on header, action bar, and footer buttons so labels like `Check Updates`, `Refresh Drives`, `Read-Only Scan`, `Create Disk Image...`, `Clear Read-Only`, `Format Volume...`, `Export Report...`, and `Cancel Operation` never truncate at 125%–200% Windows scaling.
+
+#### Downloads
+- **`UsbRepair-1.4.1-win-x64.msi`** — Windows 10/11 (64-bit) MSI installer.
+- **`UsbRepair.exe`** — Portable self-contained single-file 64-bit Windows executable.
+- **`SHA256SUMS.txt`** — SHA-256 checksums for verifying download integrity.
+
+**Developed by Darius Q. Cumpio**
+
 ## [1.4.0] - 2026-12-21
 
 ### USB Repair Tool v1.4.0 — Two-Pass Rescue Imaging, Cluster Size Picker, Authenticode & OEM Fixes

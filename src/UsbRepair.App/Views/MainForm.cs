@@ -137,8 +137,10 @@ public sealed class MainForm : Form, IMainView
         _checkUpdatesButton = new Button
         {
             Text = "Check Updates",
-            Width = 115,
-            Height = 30,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            MinimumSize = new Size(105, 30),
+            Padding = new Padding(8, 2, 8, 2),
             Margin = new Padding(0, 0, 6, 0),
         };
         _checkUpdatesButton.Click += async (_, _) => await InvokePresenterAsync(p => p.OnCheckUpdatesClickedAsync()).ConfigureAwait(true);
@@ -149,8 +151,10 @@ public sealed class MainForm : Form, IMainView
         _refreshButton = new Button
         {
             Text = "Refresh Drives",
-            Width = 115,
-            Height = 30,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            MinimumSize = new Size(105, 30),
+            Padding = new Padding(8, 2, 8, 2),
         };
         _refreshButton.Click += async (_, _) => await InvokePresenterAsync(p => p.OnRefreshClickedAsync()).ConfigureAwait(true);
         AttachDescription(
@@ -352,8 +356,10 @@ public sealed class MainForm : Form, IMainView
         _exportReportButton = new Button
         {
             Text = "Export Report...",
-            Width = 115,
-            Height = 30,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            MinimumSize = new Size(100, 30),
+            Padding = new Padding(8, 2, 8, 2),
             Margin = new Padding(6, 0, 4, 0),
         };
         _exportReportButton.Click += (_, _) => _presenter?.OnExportReportClicked();
@@ -364,8 +370,10 @@ public sealed class MainForm : Form, IMainView
         _clearLogButton = new Button
         {
             Text = "Clear Log",
-            Width = 85,
-            Height = 30,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            MinimumSize = new Size(78, 30),
+            Padding = new Padding(8, 2, 8, 2),
             Margin = new Padding(0, 0, 4, 0),
         };
         _clearLogButton.Click += (_, _) => ClearLog();
@@ -376,8 +384,10 @@ public sealed class MainForm : Form, IMainView
         _cancelButton = new Button
         {
             Text = "Cancel Operation",
-            Width = 130,
-            Height = 30,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            MinimumSize = new Size(115, 30),
+            Padding = new Padding(10, 2, 10, 2),
             Enabled = false,
             BackColor = Color.Firebrick,
             ForeColor = Color.White,
@@ -753,13 +763,15 @@ public sealed class MainForm : Form, IMainView
             : $"Selected: {vol.FormatSummary()} | Volume GUID: {vol.VolumeGuid ?? "(none)"}";
     }
 
-    private Button CreateActionButton(string text, int width, string description, Func<Task> onClick)
+    private Button CreateActionButton(string text, int minWidth, string description, Func<Task> onClick)
     {
         var btn = new Button
         {
             Text = text,
-            Width = width,
-            Height = 32,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            MinimumSize = new Size(minWidth, 32),
+            Padding = new Padding(8, 2, 8, 2),
             Margin = new Padding(0, 0, 6, 4),
         };
         btn.Click += async (_, _) => await onClick().ConfigureAwait(true);

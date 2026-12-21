@@ -83,9 +83,16 @@ public sealed class WmiStorageOperations : IStorageOperations
 
                 if (returnValue == 0)
                 {
-                    var msg = $"MSFT_Volume.Repair ({action}) completed with status: {repairStatus}.";
+                    var isUnknownOrUnsupported = repairStatus is VolumeRepairStatus.Unknown or VolumeRepairStatus.ScanNotSupported;
+                    var msg = repairStatus == VolumeRepairStatus.Unknown
+                        ? $"MSFT_Volume.Repair ({action}) completed with unrecognized status (raw Output={rawStatus?.ToString(CultureInfo.InvariantCulture) ?? "null"})."
+                        : $"MSFT_Volume.Repair ({action}) completed with status: {repairStatus}.";
                     output.Report($"[Storage API] {msg}");
-                    return new StorageRepairResult(returnValue, repairStatus, IsUnsupported: false, msg);
+                    return new StorageRepairResult(
+                        returnValue,
+                        repairStatus,
+                        IsUnsupported: isUnknownOrUnsupported,
+                        msg);
                 }
 
                 var isUnsupported = UnsupportedReturnCodes.Contains(returnValue) ||

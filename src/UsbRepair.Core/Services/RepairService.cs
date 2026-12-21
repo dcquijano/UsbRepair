@@ -759,7 +759,8 @@ public sealed class RepairService
                 .RepairVolumeAsync(live, StorageRepairAction.Scan, output, ct)
                 .ConfigureAwait(false);
 
-            if (!scanRes.IsUnsupported && scanRes.ReturnValue == 0)
+            if (!scanRes.IsUnsupported && scanRes.ReturnValue == 0 &&
+                scanRes.RepairStatus is not (VolumeRepairStatus.Unknown or VolumeRepairStatus.ScanNotSupported))
             {
                 return (InterpretStorageRepair(scanRes), $"MSFT_Volume.Repair(Scan) {live.VolumeGuid}");
             }
@@ -781,7 +782,8 @@ public sealed class RepairService
                 .RepairVolumeAsync(live, StorageRepairAction.OfflineScanAndFix, output, ct)
                 .ConfigureAwait(false);
 
-            if (!offlineRes.IsUnsupported && offlineRes.ReturnValue == 0)
+            if (!offlineRes.IsUnsupported && offlineRes.ReturnValue == 0 &&
+                offlineRes.RepairStatus is not (VolumeRepairStatus.Unknown or VolumeRepairStatus.ScanNotSupported))
             {
                 return (InterpretStorageRepair(offlineRes), $"MSFT_Volume.Repair(OfflineScanAndFix) {live.VolumeGuid}");
             }
@@ -844,7 +846,8 @@ public sealed class RepairService
             .RepairVolumeAsync(live, StorageRepairAction.OfflineScanAndFix, output, ct)
             .ConfigureAwait(false);
 
-        if (!escalatedOffline.IsUnsupported && escalatedOffline.ReturnValue == 0)
+        if (!escalatedOffline.IsUnsupported && escalatedOffline.ReturnValue == 0 &&
+            escalatedOffline.RepairStatus is not (VolumeRepairStatus.Unknown or VolumeRepairStatus.ScanNotSupported))
         {
             return (InterpretStorageRepair(escalatedOffline), $"MSFT_Volume.Repair(OfflineScanAndFix) {live.VolumeGuid}");
         }

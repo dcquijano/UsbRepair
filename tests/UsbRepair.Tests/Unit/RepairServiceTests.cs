@@ -284,4 +284,20 @@ public sealed class RepairServiceTests
         Assert.False(res.Succeeded);
         Assert.Equal(0, _diskImager.CallCount);
     }
+
+    [Fact]
+    public async Task RepairVolumeAsync_ScanOnlyFallsBackToReadOnlyChkdskWhenStorageReturnsUnknownStatus()
+    {
+        var usb = TestVolumes.SafeUsbFlash(driveLetter: 'E');
+        _driveProvider.Volumes = [usb];
+        _storageOps.RepairHandler = (_, _, _) =>
+            Task.FromResult(new StorageRepairResult(0, VolumeRepairStatus.Unknown, IsUnsupported: true, "Unrecognized status"));
+        _processRunner.Handler = (_, _, _, _) => Task.FromResult(0);
+
+        var res = await CreateService().RepairVolumeAsync(usb.ToIdentity(), RepairMode.ScanOnly, _log, CancellationToken.None);
+
+        Assert.True(res.Succeeded);
+        Assert.Single(_processRunner.Invocations);
+        Assert.Equal(["E:"], _processRunner.Invocations[0].Args);
+    }
 }

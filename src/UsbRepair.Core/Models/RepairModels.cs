@@ -47,6 +47,7 @@ public enum VolumeRepairStatus : uint
     ScanFatalSnapshotError = 11,
     ScanNeedsMetaDataRetry = 12,
     NeedOfflineScanAndFix = 13,
+    ScanNotSupported = 14,
     ScanFoundLeaks = 15,
     ScanFoundAndFixedLeaks = 16,
     TriageComplete = 17,

@@ -63,7 +63,20 @@ public sealed class Win32DeviceEjector : IDeviceEjector
 
         if (targets.Count == 0)
         {
-            return OperationResult.Fail("Target has no mounted drive letter or Volume GUID to eject.");
+            output.Report($"[Safe Eject] Disk {primaryVolume.DiskNumber} has no mounted volume; attempting OS-level PnP eject...");
+            var pnpOnly = TryRequestDeviceEject(primaryVolume.DiskNumber, out var veto);
+            if (pnpOnly)
+            {
+                var okMsg = $"Safely ejected unmounted device {primaryVolume.EffectiveModel} (Disk {primaryVolume.DiskNumber}). You may now unplug the USB drive.";
+                output.Report($"[Safe Eject] {okMsg}");
+                return OperationResult.Ok(okMsg);
+            }
+
+            var failMsg = string.IsNullOrWhiteSpace(veto)
+                ? $"Disk {primaryVolume.DiskNumber} has no mounted drive letter or Volume GUID, and Windows could not PnP-eject it."
+                : $"Could not eject unmounted Disk {primaryVolume.DiskNumber}: {veto}";
+            output.Report($"[Safe Eject] {failMsg}");
+            return OperationResult.Fail(failMsg);
         }
 
         var lockedHandles = new List<SafeFileHandle>();
@@ -275,11 +288,29 @@ public sealed class Win32DeviceEjector : IDeviceEjector
         return false;
     }
 
+    private const uint FileShareRead = 0x00000001;
+    private const uint FileShareWrite = 0x00000002;
+    private const uint OpenExisting = 3;
+
     private static uint? TryGetDiskNumber(string devicePath)
     {
         try
         {
-            using var handle = File.OpenHandle(devicePath, FileMode.Open, 0, FileShare.ReadWrite);
+            // File.OpenHandle rejects FileAccess == 0 in .NET 10; use CreateFileW directly for metadata-only IOCTL access.
+            using var handle = CreateFileW(
+                devicePath,
+                dwDesiredAccess: 0,
+                dwShareMode: FileShareRead | FileShareWrite,
+                lpSecurityAttributes: IntPtr.Zero,
+                dwCreationDisposition: OpenExisting,
+                dwFlagsAndAttributes: 0,
+                hTemplateFile: IntPtr.Zero);
+
+            if (handle.IsInvalid)
+            {
+                return null;
+            }
+
             var size = Marshal.SizeOf<StorageDeviceNumber>();
             var buffer = Marshal.AllocHGlobal(size);
             try
@@ -295,12 +326,23 @@ public sealed class Win32DeviceEjector : IDeviceEjector
                 Marshal.FreeHGlobal(buffer);
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
         }
 
         return null;
     }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern SafeFileHandle CreateFileW(
+        string lpFileName,
+        uint dwDesiredAccess,
+        uint dwShareMode,
+        IntPtr lpSecurityAttributes,
+        uint dwCreationDisposition,
+        uint dwFlagsAndAttributes,
+        IntPtr hTemplateFile);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
