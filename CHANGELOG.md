@@ -4,6 +4,37 @@ All notable changes to **USB Repair Tool** (developed by **Darius Q. Cumpio**) a
 
 The format follows [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] - 2026-12-21
+
+### USB Repair Tool v1.4.0 — Two-Pass Rescue Imaging, Cluster Size Picker, Authenticode & OEM Fixes
+
+Reliability, imaging, security hardening, and installer polish release.
+
+#### Added
+- **Two-Pass Rescue Imaging + SHA-256 Checksum (`RawDiskImager`)**: Fast first pass skips failing sectors quickly, pass 2 retries unreadable sectors with backoff and patches recoveries in place, and completed images record `# ImageSha256:` in `.badsectors.log`.
+- **Cluster Size (Allocation Unit Size) Picker (`FormatConfirmDialog`)**: Choose `Default`, `4 KB`, `16 KB`, `32 KB`, `64 KB`, or `128 KB` clusters for both volume formatting and full disk wipes.
+- **End-User Guide (`UserGuide.md`)**: Shipped with the MSI installer and wired to `ARPREADME`, plus automatic `%ProgramData%\UsbRepair\Updates` cleanup on uninstall (preserving `audit.jsonl`).
+- **Audit Log Rotation & ACL Hardening (`JsonLinesAuditLogger`)**: Rotates logs at 10 MB (keeping up to 5 archives), probes directory writeability with a temp marker instead of leaving an empty `audit.jsonl`, and restricts `%ProgramData%\UsbRepair` ACLs (SYSTEM/Admins FullControl, Users ReadAndExecute).
+- **Custom MSI Install Detection & Staging Cleanup (`GitHubAppUpdater`)**: Detects custom MSI install paths via `HKLM\...\Uninstall` `InstallLocation` and prunes stale `v*` update staging directories.
+
+#### Fixed
+- **Authenticode PE/MSI Signer Extraction (`Win32AuthenticodeVerifier`)**: Extracts signer subject and thumbprint directly from `WinVerifyTrust` state data (`WTHelperProvDataFromStateData` / `WTHelperGetProvSignerFromChain` / `WTHelperGetProvCertFromChain`) instead of `X509CertificateLoader.LoadCertificateFromFile`; verified against `kernel32.dll`.
+- **OEM Console Encoding on .NET 10 (`ProcessRunner`)**: Registered `CodePagesEncodingProvider.Instance` so Windows OEM code page decoding works instead of falling back to UTF-8.
+- **Single WMI + BitLocker Snapshot (`RepairService`)**: Eliminated duplicate full storage WMI enumerations in `CreateDiskImageAsync` and `SafeEjectAsync`.
+- **Multi-Slot Card Reader Safety (`Win32DeviceEjector`)**: Only promotes `CM_Request_Device_Eject` to the parent USB bridge when it has a single child device.
+- **FAT32 Label Byte Length & Chained Symlinks (`InputValidator`)**: Enforces FAT32's 11-byte OEM label limit and follows chained symlinks up to 8 hops.
+- **Shortcut-Virus Detection (`UnhideService`)**: Added `explorer.exe` shortcut target detection markers.
+
+#### Tests
+- Expanded automated suite to **90 passing unit tests** (including real `kernel32.dll` signer/thumbprint extraction, two-pass rescue + SHA-256 verification, audit rotation, and `explorer.exe` shortcut detection).
+
+#### Downloads
+- **`UsbRepair-1.4.0-win-x64.msi`** — Windows 10/11 (64-bit) MSI installer.
+- **`UsbRepair.exe`** — Portable self-contained single-file 64-bit Windows executable.
+- **`SHA256SUMS.txt`** — SHA-256 checksums for verifying download integrity.
+
+**Developed by Darius Q. Cumpio**
+
 ## [1.3.0] - 2026-12-21
 
 ### USB Repair Tool v1.3.0 — Data-Safety Hardening, Updater Security & Reliability Overhaul
