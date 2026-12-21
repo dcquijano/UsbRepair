@@ -84,9 +84,11 @@ public sealed class RawDiskImagerTests : IDisposable
         var imagePath = Path.Combine(_tempDir, "resume.img");
         var logPath = Path.Combine(_tempDir, "resume.img.badsectors.log");
 
-        // Write a partial image (first 32 KiB) + checkpoint log simulating an interrupted run.
+        // Write a partial image (first 32 KiB) + checkpoint log with matching header metadata.
         await File.WriteAllBytesAsync(imagePath, sourceData[..(64 * (int)sectorSize)]);
-        await File.WriteAllTextAsync(logPath, "# UsbRepair Disk Image Bad-Sector Log\n# LastCompletedOffset: 32768\n");
+        await File.WriteAllTextAsync(
+            logPath,
+            $"# UsbRepair Disk Image Bad-Sector Log\n# Source: {usb.ToIdentity().PhysicalDrivePath}\n# DiskUniqueId: {usb.DiskUniqueId}\n# TotalBytes: {sourceData.Length}\n# SectorSize: {sectorSize}\n# LastCompletedOffset: 32768\n");
 
         var readerCalls = new List<ulong>();
         var imager = new RawDiskImager((_, _, _) => new TrackingBlockReader(sourceData, sectorSize, readerCalls));
@@ -105,6 +107,83 @@ public sealed class RawDiskImagerTests : IDisposable
 
         var finalBytes = await File.ReadAllBytesAsync(imagePath);
         Assert.Equal(sourceData, finalBytes);
+    }
+
+    [Fact]
+    public async Task CreateImageAsync_FailsWhenSourceReturnsZeroBytesEarly()
+    {
+        const uint sectorSize = 512;
+        var sourceData = new byte[sectorSize * 32]; // 16 KiB
+        var usb = TestVolumes.SafeUsbFlash(driveLetter: 'E', sizeBytes: (ulong)sourceData.Length);
+        var imagePath = Path.Combine(_tempDir, "partial.img");
+        var logPath = Path.Combine(_tempDir, "partial.img.badsectors.log");
+
+        var imager = new RawDiskImager((_, _, _) => new EarlyEofBlockReader((ulong)sourceData.Length, sectorSize, eofAtOffset: sectorSize * 8));
+
+        var result = await imager.CreateImageAsync(
+            usb,
+            new DiskImageRequest(usb.ToIdentity(), imagePath, logPath, ChunkSizeBytes: 4096, ImageWholeDisk: true),
+            new SyncProgress<string>(),
+            new SyncProgress<double>(),
+            CancellationToken.None);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(sectorSize * 8, result.BytesCopied);
+        Assert.Contains("INCOMPLETE IMAGE", result.Summary, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task CreateImageAsync_RejectsResumeWhenLogSourceOrSizeDoesNotMatch()
+    {
+        const uint sectorSize = 512;
+        var sourceData = new byte[sectorSize * 32];
+        var usb = TestVolumes.SafeUsbFlash(driveLetter: 'E', sizeBytes: (ulong)sourceData.Length);
+        var imagePath = Path.Combine(_tempDir, "mismatch.img");
+        var logPath = Path.Combine(_tempDir, "mismatch.img.badsectors.log");
+
+        await File.WriteAllBytesAsync(imagePath, new byte[4096]);
+        await File.WriteAllTextAsync(
+            logPath,
+            $"# UsbRepair Disk Image Bad-Sector Log\n# Source: \\\\.\\PhysicalDrive9\n# DiskUniqueId: DIFFERENT-DISK\n# TotalBytes: {sourceData.Length}\n# SectorSize: {sectorSize}\n# LastCompletedOffset: 4096\n");
+
+        var imager = new RawDiskImager((_, _, _) => new TrackingBlockReader(sourceData, sectorSize, []));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            imager.CreateImageAsync(
+                usb,
+                new DiskImageRequest(usb.ToIdentity(), imagePath, logPath, ChunkSizeBytes: 4096, ImageWholeDisk: true, ResumeFromExisting: true),
+                new SyncProgress<string>(),
+                new SyncProgress<double>(),
+                CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task CreateImageAsync_HandlesUnalignedShortReadsWithoutDriftingAlignment()
+    {
+        const uint sectorSize = 512;
+        var sourceData = new byte[sectorSize * 16]; // 8 KiB
+        for (var s = 0; s < 16; s++)
+        {
+            Array.Fill(sourceData, (byte)(s + 1), s * (int)sectorSize, (int)sectorSize);
+        }
+
+        var usb = TestVolumes.SafeUsbFlash(driveLetter: 'E', sizeBytes: (ulong)sourceData.Length);
+        var imagePath = Path.Combine(_tempDir, "shortread.img");
+        var logPath = Path.Combine(_tempDir, "shortread.img.badsectors.log");
+
+        var seenOffsets = new List<ulong>();
+        var imager = new RawDiskImager((_, _, _) => new ShortReadBlockReader(sourceData, sectorSize, seenOffsets));
+
+        var result = await imager.CreateImageAsync(
+            usb,
+            new DiskImageRequest(usb.ToIdentity(), imagePath, logPath, ChunkSizeBytes: 4096, ImageWholeDisk: true),
+            new SyncProgress<string>(),
+            new SyncProgress<double>(),
+            CancellationToken.None);
+
+        Assert.True(result.Succeeded, result.Summary);
+        Assert.Equal(sourceData, await File.ReadAllBytesAsync(imagePath));
+        Assert.All(seenOffsets, off => Assert.Equal(0UL, off % sectorSize));
     }
 
     public void Dispose()
@@ -167,6 +246,54 @@ public sealed class RawDiskImagerTests : IDisposable
         {
             offsetsRead.Add(offset);
             var available = Math.Min(count, data.Length - (int)offset);
+            Buffer.BlockCopy(data, (int)offset, buffer, 0, available);
+            return available;
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class EarlyEofBlockReader(ulong totalBytes, uint sectorSize, ulong eofAtOffset) : IRawBlockReader
+    {
+        public ulong TotalBytes => totalBytes;
+        public uint SectorSize => sectorSize;
+
+        public int ReadAt(ulong offset, byte[] buffer, int count)
+        {
+            if (offset >= eofAtOffset)
+            {
+                return 0;
+            }
+
+            var toReturn = (int)Math.Min((ulong)count, eofAtOffset - offset);
+            Array.Fill(buffer, (byte)0xAB, 0, toReturn);
+            return toReturn;
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class ShortReadBlockReader(byte[] data, uint sectorSize, List<ulong> offsets) : IRawBlockReader
+    {
+        private bool _didShortRead;
+
+        public ulong TotalBytes => (ulong)data.Length;
+        public uint SectorSize => sectorSize;
+
+        public int ReadAt(ulong offset, byte[] buffer, int count)
+        {
+            offsets.Add(offset);
+            var available = Math.Min(count, data.Length - (int)offset);
+            if (!_didShortRead && offset == 0 && available >= 1024)
+            {
+                _didShortRead = true;
+                available = 700; // Intentionally unaligned short read
+            }
+
             Buffer.BlockCopy(data, (int)offset, buffer, 0, available);
             return available;
         }

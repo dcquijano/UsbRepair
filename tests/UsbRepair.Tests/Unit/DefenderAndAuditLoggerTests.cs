@@ -16,7 +16,7 @@ public sealed class DefenderAndAuditLoggerTests : IDisposable
 
     [Theory]
     [InlineData(0, MalwareScanStatus.Clean)]
-    [InlineData(2, MalwareScanStatus.ThreatsDetectedAndRemediated)]
+    [InlineData(2, MalwareScanStatus.ThreatsDetected)]
     [InlineData(5, MalwareScanStatus.Error)]
     public async Task DefenderMalwareScanner_InvokesMpCmdRunWithExpectedArgsAndMapsExitCodes(
         int exitCode,

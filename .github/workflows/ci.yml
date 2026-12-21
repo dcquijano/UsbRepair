@@ -25,8 +25,8 @@ jobs:
       - name: Build solution (Release)
         run: dotnet build UsbRepair.sln -c Release --no-restore
 
-      - name: Run unit tests
-        run: dotnet test UsbRepair.sln -c Release --no-build --filter "Category!=Integration" --logger "trx;LogFileName=unit-tests.trx"
+      - name: Run unit tests with code coverage
+        run: dotnet test UsbRepair.sln -c Release --no-build --filter "Category!=Integration" --collect:"XPlat Code Coverage" --logger "trx;LogFileName=unit-tests.trx"
 
       - name: Run elevated VHDX integration tests
         run: dotnet test UsbRepair.sln -c Release --no-build --filter "Category=Integration" --logger "trx;LogFileName=vhdx-integration-tests.trx"
@@ -59,7 +59,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: test-results
-          path: '**/TestResults/*.trx'
+          path: |
+            **/TestResults/*.trx
+            **/TestResults/**/coverage.cobertura.xml
 
       - name: Upload published binary and MSI installer
         uses: actions/upload-artifact@v4

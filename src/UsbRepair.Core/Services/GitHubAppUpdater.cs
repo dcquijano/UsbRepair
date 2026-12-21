@@ -2,7 +2,9 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -22,6 +24,9 @@ namespace UsbRepair.Core.Services;
 public sealed partial class GitHubAppUpdater : IAppUpdater, IDisposable
 {
     public const string DefaultLatestReleaseApiUrl = "https://api.github.com/repos/dcquijano/UsbRepair/releases/latest";
+    private const int MaxRedirects = 5;
+    private const long MaxApiJsonBytes = 2L * 1024 * 1024;
+    private const long MaxChecksumsBytes = 256L * 1024;
 
     private static readonly HashSet<string> AllowedDownloadHosts = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -38,6 +43,7 @@ public sealed partial class GitHubAppUpdater : IAppUpdater, IDisposable
     private readonly string _stagingRootDirectory;
     private readonly IAuthenticodeVerifier _authenticodeVerifier;
     private readonly bool _requireAuthenticodeSignature;
+    private readonly HashSet<string>? _pinnedSignerThumbprints;
 
     [GeneratedRegex(@"^v?(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)", RegexOptions.CultureInvariant)]
     private static partial Regex SemVerRegex();
@@ -47,18 +53,24 @@ public sealed partial class GitHubAppUpdater : IAppUpdater, IDisposable
         string? latestReleaseApiUrl = null,
         string? stagingRootDirectory = null,
         IAuthenticodeVerifier? authenticodeVerifier = null,
-        bool requireAuthenticodeSignature = false)
+        bool requireAuthenticodeSignature = false,
+        IReadOnlyCollection<string>? pinnedSignerThumbprints = null)
     {
         _latestReleaseApiUrl = string.IsNullOrWhiteSpace(latestReleaseApiUrl)
             ? DefaultLatestReleaseApiUrl
             : latestReleaseApiUrl.Trim();
 
         _stagingRootDirectory = string.IsNullOrWhiteSpace(stagingRootDirectory)
-            ? Path.Combine(Path.GetTempPath(), "UsbRepairUpdates")
+            ? ResolveSecureStagingRoot()
             : stagingRootDirectory;
 
         _authenticodeVerifier = authenticodeVerifier ?? new Win32AuthenticodeVerifier();
         _requireAuthenticodeSignature = requireAuthenticodeSignature;
+        _pinnedSignerThumbprints = pinnedSignerThumbprints is { Count: > 0 }
+            ? new HashSet<string>(
+                pinnedSignerThumbprints.Select(t => t.Replace(" ", string.Empty, StringComparison.Ordinal).ToUpperInvariant()),
+                StringComparer.OrdinalIgnoreCase)
+            : null;
 
         if (httpClient is not null)
         {
@@ -81,13 +93,15 @@ public sealed partial class GitHubAppUpdater : IAppUpdater, IDisposable
         {
             ValidateTrustedHttpsUrl(_latestReleaseApiUrl);
 
-            using var request = new HttpRequestMessage(HttpMethod.Get, _latestReleaseApiUrl);
-            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
-            request.Headers.Add("X-GitHub-Api-Version", "2022-11-28");
-            request.Headers.UserAgent.ParseAdd($"UsbRepair/{normalizedCurrent}");
-
-            using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct)
-                .ConfigureAwait(false);
+            using var response = await SendWithValidatedRedirectsAsync(
+                _latestReleaseApiUrl,
+                configureHeaders: req =>
+                {
+                    req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+                    req.Headers.Add("X-GitHub-Api-Version", "2022-11-28");
+                    req.Headers.UserAgent.ParseAdd($"UsbRepair/{normalizedCurrent}");
+                },
+                ct).ConfigureAwait(false);
 
             if (response.StatusCode == HttpStatusCode.NotFound)
             {
@@ -109,8 +123,8 @@ public sealed partial class GitHubAppUpdater : IAppUpdater, IDisposable
                     Message: $"Update check failed (HTTP {(int)response.StatusCode} {response.ReasonPhrase}).");
             }
 
-            await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
+            var jsonBytes = await ReadBoundedBytesAsync(response, MaxApiJsonBytes, ct).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(jsonBytes);
             var root = doc.RootElement;
 
             var isDraft = root.TryGetProperty("draft", out var draftProp) && draftProp.GetBoolean();
@@ -306,7 +320,7 @@ public sealed partial class GitHubAppUpdater : IAppUpdater, IDisposable
         }
 
         var versionStagingDir = Path.Combine(_stagingRootDirectory, $"v{update.LatestVersion}");
-        Directory.CreateDirectory(versionStagingDir);
+        CreateSecureDirectory(versionStagingDir);
         var destinationPath = Path.Combine(versionStagingDir, safeFileName);
 
         output.Report($"[Updater] Downloading {safeFileName} from GitHub Releases...");
@@ -335,11 +349,20 @@ public sealed partial class GitHubAppUpdater : IAppUpdater, IDisposable
             var authCheck = _authenticodeVerifier.VerifyFile(destinationPath);
             output.Report($"[Updater] Authenticode check: {authCheck.Summary}");
 
+            var thumbprintMismatch = authCheck.Status == AuthenticodeStatus.ValidSignature &&
+                                     _pinnedSignerThumbprints is not null &&
+                                     (string.IsNullOrWhiteSpace(authCheck.SignerThumbprint) ||
+                                      !_pinnedSignerThumbprints.Contains(authCheck.SignerThumbprint.Replace(" ", string.Empty, StringComparison.Ordinal)));
+
             if (authCheck.Status == AuthenticodeStatus.InvalidOrUntrusted ||
-                (_requireAuthenticodeSignature && authCheck.Status != AuthenticodeStatus.ValidSignature))
+                (_requireAuthenticodeSignature && authCheck.Status != AuthenticodeStatus.ValidSignature) ||
+                thumbprintMismatch)
             {
                 TryDeleteFile(destinationPath);
-                var authFailMsg = $"Authenticode verification rejected '{safeFileName}': {authCheck.Summary}. Downloaded file was deleted.";
+                var reason = thumbprintMismatch
+                    ? $"Signer thumbprint '{authCheck.SignerThumbprint ?? "(none)"}' does not match the pinned publisher certificate."
+                    : authCheck.Summary;
+                var authFailMsg = $"Authenticode verification rejected '{safeFileName}': {reason}. Downloaded file was deleted.";
                 output.Report($"[Updater] {authFailMsg}");
                 return new UpdateDownloadResult(
                     Succeeded: false,
@@ -381,6 +404,19 @@ public sealed partial class GitHubAppUpdater : IAppUpdater, IDisposable
         if (string.IsNullOrWhiteSpace(currentProcessPath))
         {
             throw new ArgumentException("Current process path is required.", nameof(currentProcessPath));
+        }
+
+        // Tight TOCTOU check immediately before generating launch arguments.
+        if (!File.Exists(downloaded.DownloadedFilePath))
+        {
+            throw new InvalidOperationException($"Verified update file is no longer present: '{downloaded.DownloadedFilePath}'.");
+        }
+
+        var actualHash = ComputeFileSha256Hex(downloaded.DownloadedFilePath);
+        if (!string.Equals(actualHash, downloaded.VerifiedSha256Hex, StringComparison.OrdinalIgnoreCase))
+        {
+            TryDeleteFile(downloaded.DownloadedFilePath);
+            throw new InvalidOperationException("Update payload hash changed between verification and launch. Aborted and deleted the staged file.");
         }
 
         if (downloaded.InstallMode == UpdateInstallMode.MsiUpgrade)
@@ -453,8 +489,23 @@ public sealed partial class GitHubAppUpdater : IAppUpdater, IDisposable
         var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         var pfx86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
 
-        return (!string.IsNullOrWhiteSpace(pf) && full.StartsWith(pf, StringComparison.OrdinalIgnoreCase)) ||
-               (!string.IsNullOrWhiteSpace(pfx86) && full.StartsWith(pfx86, StringComparison.OrdinalIgnoreCase));
+        return IsUnderDirectory(full, pf) || IsUnderDirectory(full, pfx86);
+    }
+
+    private static bool IsUnderDirectory(string fullFilePath, string? directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory))
+        {
+            return false;
+        }
+
+        var normalizedDir = Path.GetFullPath(directory);
+        if (!Path.EndsInDirectorySeparator(normalizedDir))
+        {
+            normalizedDir += Path.DirectorySeparatorChar;
+        }
+
+        return fullFilePath.StartsWith(normalizedDir, StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool TryParseSemanticVersion(string? raw, out Version version)
@@ -538,19 +589,89 @@ public sealed partial class GitHubAppUpdater : IAppUpdater, IDisposable
         }
     }
 
-    private async Task<string> DownloadStringAsync(string url, CancellationToken ct)
+    private async Task<HttpResponseMessage> SendWithValidatedRedirectsAsync(
+        string initialUrl,
+        Action<HttpRequestMessage> configureHeaders,
+        CancellationToken ct)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        req.Headers.UserAgent.ParseAdd("UsbRepair-Updater/1.0");
-        using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-        resp.EnsureSuccessStatusCode();
-
-        if (resp.RequestMessage?.RequestUri is { } finalUri)
+        var currentUrl = initialUrl;
+        for (var hop = 0; hop <= MaxRedirects; hop++)
         {
-            ValidateTrustedHttpsUrl(finalUri.AbsoluteUri);
+            ValidateTrustedHttpsUrl(currentUrl);
+
+            var req = new HttpRequestMessage(HttpMethod.Get, currentUrl);
+            configureHeaders(req);
+            var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+
+            if (resp.StatusCode is HttpStatusCode.Moved or HttpStatusCode.Found or HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect)
+            {
+                var location = resp.Headers.Location;
+                resp.Dispose();
+                req.Dispose();
+
+                if (location is null)
+                {
+                    throw new InvalidOperationException("Redirect response did not include a Location header.");
+                }
+
+                var nextUri = location.IsAbsoluteUri ? location : new Uri(new Uri(currentUrl), location);
+                ValidateTrustedHttpsUrl(nextUri.AbsoluteUri);
+                currentUrl = nextUri.AbsoluteUri;
+                continue;
+            }
+
+            if (resp.RequestMessage?.RequestUri is { } finalUri)
+            {
+                ValidateTrustedHttpsUrl(finalUri.AbsoluteUri);
+            }
+
+            return resp;
         }
 
-        return await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        throw new InvalidOperationException($"Exceeded maximum redirect count ({MaxRedirects}) while contacting GitHub Releases.");
+    }
+
+    private static async Task<byte[]> ReadBoundedBytesAsync(HttpResponseMessage response, long maxBytes, CancellationToken ct)
+    {
+        if (response.Content.Headers.ContentLength is { } len && len > maxBytes)
+        {
+            throw new InvalidOperationException($"Update response exceeded allowed size limit ({len} > {maxBytes} bytes).");
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var ms = new MemoryStream();
+        var buffer = new byte[16384];
+        long total = 0;
+        while (true)
+        {
+            var read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false);
+            if (read == 0)
+            {
+                break;
+            }
+
+            total += read;
+            if (total > maxBytes)
+            {
+                throw new InvalidOperationException($"Update response exceeded allowed size limit ({maxBytes} bytes).");
+            }
+
+            ms.Write(buffer, 0, read);
+        }
+
+        return ms.ToArray();
+    }
+
+    private async Task<string> DownloadStringAsync(string url, CancellationToken ct)
+    {
+        using var resp = await SendWithValidatedRedirectsAsync(
+            url,
+            req => req.Headers.UserAgent.ParseAdd("UsbRepair-Updater/1.0"),
+            ct).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+
+        var bytes = await ReadBoundedBytesAsync(resp, MaxChecksumsBytes, ct).ConfigureAwait(false);
+        return Encoding.UTF8.GetString(bytes);
     }
 
     private async Task DownloadFileWithProgressAsync(
@@ -560,15 +681,11 @@ public sealed partial class GitHubAppUpdater : IAppUpdater, IDisposable
         IProgress<double>? percentProgress,
         CancellationToken ct)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        req.Headers.UserAgent.ParseAdd("UsbRepair-Updater/1.0");
-        using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        using var resp = await SendWithValidatedRedirectsAsync(
+            url,
+            req => req.Headers.UserAgent.ParseAdd("UsbRepair-Updater/1.0"),
+            ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
-
-        if (resp.RequestMessage?.RequestUri is { } finalUri)
-        {
-            ValidateTrustedHttpsUrl(finalUri.AbsoluteUri);
-        }
 
         var totalBytes = resp.Content.Headers.ContentLength ?? -1L;
         await using var sourceStream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
@@ -620,6 +737,73 @@ public sealed partial class GitHubAppUpdater : IAppUpdater, IDisposable
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
+    private static string ComputeFileSha256Hex(string path)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920);
+        return Convert.ToHexString(SHA256.HashData(fs)).ToLowerInvariant();
+    }
+
+    private static string ResolveSecureStagingRoot()
+    {
+        var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        if (!string.IsNullOrWhiteSpace(programData))
+        {
+            var candidate = Path.Combine(programData, "UsbRepair", "Updates");
+            try
+            {
+                CreateSecureDirectory(candidate);
+                return candidate;
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+            catch (IOException)
+            {
+            }
+        }
+
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(
+            string.IsNullOrWhiteSpace(localAppData) ? AppContext.BaseDirectory : localAppData,
+            "UsbRepair",
+            "Updates");
+    }
+
+    private static void CreateSecureDirectory(string path)
+    {
+        var dirInfo = Directory.CreateDirectory(path);
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            var principal = new WindowsPrincipal(identity);
+            if (!principal.IsInRole(WindowsBuiltInRole.Administrator))
+            {
+                return;
+            }
+
+            var security = new DirectorySecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            var inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+
+            security.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                FileSystemRights.FullControl,
+                inherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+                FileSystemRights.FullControl,
+                inherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            dirInfo.SetAccessControl(security);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or InvalidOperationException or PlatformNotSupportedException)
+        {
+        }
+    }
+
     private static string BuildPortableSwapScript(int currentProcessId, string targetExePath, string verifiedNewExePath)
     {
         var targetEsc = targetExePath.Replace("'", "''", StringComparison.Ordinal);
@@ -638,14 +822,16 @@ public sealed partial class GitHubAppUpdater : IAppUpdater, IDisposable
                 Start-Sleep -Milliseconds 250
             }
 
+            $started = $false
             try {
                 if (Test-Path $backupExe) { Remove-Item -Force $backupExe -ErrorAction SilentlyContinue }
                 if (Test-Path $targetExe) { Move-Item -Force $targetExe $backupExe }
                 Copy-Item -Force $newExe $targetExe
                 Start-Process -FilePath $targetExe
+                $started = $true
                 if (Test-Path $backupExe) { Remove-Item -Force $backupExe -ErrorAction SilentlyContinue }
             } catch {
-                if ((Test-Path $backupExe) -and -not (Test-Path $targetExe)) {
+                if (-not $started -and (Test-Path $backupExe)) {
                     Move-Item -Force $backupExe $targetExe -ErrorAction SilentlyContinue
                 }
                 throw
@@ -682,7 +868,7 @@ public sealed partial class GitHubAppUpdater : IAppUpdater, IDisposable
     {
         var handler = new HttpClientHandler
         {
-            AllowAutoRedirect = true,
+            AllowAutoRedirect = false,
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
         };
 

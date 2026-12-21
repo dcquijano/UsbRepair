@@ -38,6 +38,7 @@ public interface IMainView
     void ClearLog();
 
     string? PromptSaveImagePath(UsbVolumeInfo volume);
+    bool ConfirmImageWholeDisk(UsbVolumeInfo volume) => true;
     bool ConfirmResumeExistingImage(string imagePath);
     string? PromptExportReportPath();
     void OpenAuditLogViewer(string auditLogPath);

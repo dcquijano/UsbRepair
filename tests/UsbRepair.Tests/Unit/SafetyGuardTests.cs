@@ -152,4 +152,15 @@ public sealed class SafetyGuardTests
         var allowedForImageOrWipe = _guard.VerifyBeforeDestructiveAction(lockedUsb.ToIdentity(), lockedUsb, requireWritable: false, blockIfBitLockerLocked: false);
         Assert.True(allowedForImageOrWipe.IsSafe);
     }
+
+    [Fact]
+    public void VerifyBeforeDestructiveAction_DetectsPartitionNumberMismatchWhenVolumeGuidMissing()
+    {
+        var original = TestVolumes.SafeUsbFlash(driveLetter: null) with { VolumeGuid = null, PartitionNumber = 2 };
+        var shiftedPartition = original with { PartitionNumber = 1 };
+
+        var res = _guard.VerifyBeforeDestructiveAction(original.ToIdentity(), shiftedPartition, requireWritable: false);
+        Assert.False(res.IsSafe);
+        Assert.Contains(res.Reasons, r => r.Contains("Partition number changed", StringComparison.OrdinalIgnoreCase));
+    }
 }

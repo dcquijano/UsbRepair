@@ -47,7 +47,9 @@ public sealed record DiskImageRequest(
     string? BadSectorLogPath = null,
     int ChunkSizeBytes = 1024 * 1024,
     bool ImageWholeDisk = true,
-    bool ResumeFromExisting = false);
+    bool ResumeFromExisting = false,
+    IReadOnlyCollection<char>? AdditionalBlockedDriveLetters = null,
+    IReadOnlyCollection<string>? AdditionalVolumeGuidsToLock = null);
 
 public sealed record DiskImageResult(
     bool Succeeded,
@@ -72,7 +74,8 @@ public enum AuthenticodeStatus
 public sealed record AuthenticodeCheckResult(
     AuthenticodeStatus Status,
     string Summary,
-    string? SignerSubject = null);
+    string? SignerSubject = null,
+    string? SignerThumbprint = null);
 
 public sealed record AuditLogEntry(
     DateTimeOffset TimestampUtc,

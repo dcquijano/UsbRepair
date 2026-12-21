@@ -73,8 +73,8 @@ public sealed class WmiStorageOperations : IStorageOperations
             try
             {
                 using var outParams = await InvokeMethodAsync(volumeObj, "Repair", inParams, ct).ConfigureAwait(false);
-                var returnValue = GetUInt32(outParams, "ReturnValue");
-                var rawStatus = GetNullableUInt32(outParams, "Output");
+                var returnValue = WmiPropertyReader.GetUInt32(outParams, "ReturnValue");
+                var rawStatus = WmiPropertyReader.GetNullableUInt32(outParams, "Output");
                 var repairStatus = rawStatus is not null && Enum.IsDefined(typeof(VolumeRepairStatus), rawStatus.Value)
                     ? (VolumeRepairStatus)rawStatus.Value
                     : VolumeRepairStatus.Unknown;
@@ -146,7 +146,7 @@ public sealed class WmiStorageOperations : IStorageOperations
             inParams["Force"] = true;
 
             using var outParams = await InvokeMethodAsync(volumeObj, "Format", inParams, ct).ConfigureAwait(false);
-            var returnValue = GetUInt32(outParams, "ReturnValue");
+            var returnValue = WmiPropertyReader.GetUInt32(outParams, "ReturnValue");
             var extended = ExtractExtendedStatus(outParams);
 
             if (returnValue != 0)
@@ -163,7 +163,7 @@ public sealed class WmiStorageOperations : IStorageOperations
             if (outParams?["FormattedVolume"] is ManagementBaseObject formattedVol)
             {
                 resultingGuid = formattedVol["UniqueId"]?.ToString()?.Trim() ?? resultingGuid;
-                resultingLetter = ParseDriveLetter(formattedVol["DriveLetter"]) ?? resultingLetter;
+                resultingLetter = WmiPropertyReader.ParseDriveLetter(formattedVol["DriveLetter"]) ?? resultingLetter;
             }
 
             var okMsg = $"Volume formatted successfully as {fsName}.";
@@ -210,7 +210,7 @@ public sealed class WmiStorageOperations : IStorageOperations
                 clearParams["RemoveData"] = true;
                 clearParams["RemoveOEM"] = true;
                 using var clearResult = await InvokeMethodAsync(diskObj, "Clear", clearParams, ct).ConfigureAwait(false);
-                var clearCode = GetUInt32(clearResult, "ReturnValue");
+                var clearCode = WmiPropertyReader.GetUInt32(clearResult, "ReturnValue");
                 if (clearCode != 0 && clearCode != 41001) // 41001 = Disk is already uninitialized/raw
                 {
                     var ext = ExtractExtendedStatus(clearResult);
@@ -225,7 +225,7 @@ public sealed class WmiStorageOperations : IStorageOperations
             {
                 initParams["PartitionStyle"] = useGpt ? PartitionStyleGpt : PartitionStyleMbr;
                 using var initResult = await InvokeMethodAsync(diskObj, "Initialize", initParams, ct).ConfigureAwait(false);
-                var initCode = GetUInt32(initResult, "ReturnValue");
+                var initCode = WmiPropertyReader.GetUInt32(initResult, "ReturnValue");
                 if (initCode != 0)
                 {
                     var ext = ExtractExtendedStatus(initResult);
@@ -240,7 +240,7 @@ public sealed class WmiStorageOperations : IStorageOperations
                 partParams["UseMaximumSize"] = true;
                 partParams["AssignDriveLetter"] = true;
                 using var partResult = await InvokeMethodAsync(diskObj, "CreatePartition", partParams, ct).ConfigureAwait(false);
-                var partCode = GetUInt32(partResult, "ReturnValue");
+                var partCode = WmiPropertyReader.GetUInt32(partResult, "ReturnValue");
                 if (partCode != 0)
                 {
                     var ext = ExtractExtendedStatus(partResult);
@@ -289,18 +289,18 @@ public sealed class WmiStorageOperations : IStorageOperations
                 fmtParams["Force"] = true;
 
                 using var fmtResult = await InvokeMethodAsync(newVolume, "Format", fmtParams, ct).ConfigureAwait(false);
-                var fmtCode = GetUInt32(fmtResult, "ReturnValue");
+                var fmtCode = WmiPropertyReader.GetUInt32(fmtResult, "ReturnValue");
                 if (fmtCode != 0)
                 {
                     var ext = ExtractExtendedStatus(fmtResult);
                     return new StorageOperationResult(false, fmtCode, $"MSFT_Volume.Format after wipe failed ({fmtCode}): {ext}");
                 }
 
-                var finalLetter = ParseDriveLetter(newVolume["DriveLetter"]);
+                var finalLetter = WmiPropertyReader.ParseDriveLetter(newVolume["DriveLetter"]);
                 if (fmtResult?["FormattedVolume"] is ManagementBaseObject formattedVol)
                 {
                     newVolumeGuid = formattedVol["UniqueId"]?.ToString()?.Trim() ?? newVolumeGuid;
-                    finalLetter = ParseDriveLetter(formattedVol["DriveLetter"]) ?? finalLetter;
+                    finalLetter = WmiPropertyReader.ParseDriveLetter(formattedVol["DriveLetter"]) ?? finalLetter;
                 }
 
                 var okMsg = $"Disk {volume.DiskNumber} cleared, initialized ({styleName}), partitioned, and formatted as {fsName}.";
@@ -341,7 +341,7 @@ public sealed class WmiStorageOperations : IStorageOperations
             inParams["IsReadOnly"] = false;
 
             using var outParams = await InvokeMethodAsync(diskObj, "SetAttributes", inParams, ct).ConfigureAwait(false);
-            var code = GetUInt32(outParams, "ReturnValue");
+            var code = WmiPropertyReader.GetUInt32(outParams, "ReturnValue");
             if (code != 0)
             {
                 var ext = ExtractExtendedStatus(outParams);
@@ -384,15 +384,23 @@ public sealed class WmiStorageOperations : IStorageOperations
         var query = new ObjectQuery($"SELECT * FROM MSFT_Volume WHERE UniqueId = '{escaped}'");
         using var searcher = new ManagementObjectSearcher(scope, query);
         using var results = searcher.Get();
+        ManagementObject? match = null;
         foreach (var item in results)
         {
             if (item is ManagementObject mo)
             {
-                return mo;
+                if (match is null)
+                {
+                    match = mo;
+                }
+                else
+                {
+                    mo.Dispose();
+                }
             }
         }
 
-        return null;
+        return match;
     }
 
     private static ManagementObject? FindDiskObject(ManagementScope scope, string diskUniqueId, uint expectedDiskNumber)
@@ -401,21 +409,24 @@ public sealed class WmiStorageOperations : IStorageOperations
         var query = new ObjectQuery($"SELECT * FROM MSFT_Disk WHERE UniqueId = '{escaped}'");
         using var searcher = new ManagementObjectSearcher(scope, query);
         using var results = searcher.Get();
+        ManagementObject? match = null;
         foreach (var item in results)
         {
             if (item is ManagementObject mo)
             {
-                var number = GetUInt32(mo, "Number");
-                if (number == expectedDiskNumber)
+                var number = WmiPropertyReader.GetUInt32(mo, "Number");
+                if (match is null && number == expectedDiskNumber)
                 {
-                    return mo;
+                    match = mo;
                 }
-
-                mo.Dispose();
+                else
+                {
+                    mo.Dispose();
+                }
             }
         }
 
-        return null;
+        return match;
     }
 
     private static ManagementObject? FindFirstVolumeForDisk(ManagementScope scope, string diskUniqueId, uint diskNumber)
@@ -429,10 +440,16 @@ public sealed class WmiStorageOperations : IStorageOperations
         try
         {
             using var parts = disk.GetRelated("MSFT_Partition");
+            ManagementObject? found = null;
             foreach (var partBase in parts)
             {
                 using var part = partBase as ManagementObject;
                 if (part is null)
+                {
+                    continue;
+                }
+
+                if (found is not null)
                 {
                     continue;
                 }
@@ -442,17 +459,24 @@ public sealed class WmiStorageOperations : IStorageOperations
                 {
                     if (volBase is ManagementObject vol)
                     {
-                        return vol;
+                        if (found is null)
+                        {
+                            found = vol;
+                        }
+                        else
+                        {
+                            vol.Dispose();
+                        }
                     }
                 }
             }
+
+            return found;
         }
         catch (ManagementException)
         {
             return null;
         }
-
-        return null;
     }
 
     private static async Task<ManagementBaseObject?> InvokeMethodAsync(
@@ -464,35 +488,52 @@ public sealed class WmiStorageOperations : IStorageOperations
         ct.ThrowIfCancellationRequested();
 
         var tcs = new TaskCompletionSource<ManagementBaseObject?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var observer = new ManagementOperationObserver();
         ManagementBaseObject? resultObject = null;
+        var cancelledFlag = 0;
 
         void OnObjectReady(object sender, ObjectReadyEventArgs e)
         {
-            resultObject = e.NewObject;
+            if (Volatile.Read(ref cancelledFlag) != 0)
+            {
+                e.NewObject?.Dispose();
+                return;
+            }
+
+            var previous = Interlocked.Exchange(ref resultObject, e.NewObject);
+            previous?.Dispose();
         }
 
         void OnCompleted(object sender, CompletedEventArgs e)
         {
-            if (e.Status == ManagementStatus.OperationCanceled || ct.IsCancellationRequested)
+            try
             {
-                resultObject?.Dispose();
-                tcs.TrySetCanceled(ct);
-                return;
-            }
+                var captured = Interlocked.Exchange(ref resultObject, null);
+                if (e.Status == ManagementStatus.OperationCanceled || ct.IsCancellationRequested || Volatile.Read(ref cancelledFlag) != 0)
+                {
+                    captured?.Dispose();
+                    tcs.TrySetCanceled(ct);
+                    return;
+                }
 
-            if (e.Status != ManagementStatus.NoError)
+                if (e.Status != ManagementStatus.NoError)
+                {
+                    captured?.Dispose();
+                    var detail = e.StatusObject?["Description"]?.ToString()
+                                 ?? e.StatusObject?["Message"]?.ToString()
+                                 ?? e.Status.ToString();
+                    tcs.TrySetException(new InvalidOperationException(
+                        $"WMI method '{methodName}' failed with status {e.Status}: {detail}"));
+                    return;
+                }
+
+                tcs.TrySetResult(captured);
+            }
+            finally
             {
-                resultObject?.Dispose();
-                var detail = e.StatusObject?["Description"]?.ToString()
-                             ?? e.StatusObject?["Message"]?.ToString()
-                             ?? e.Status.ToString();
-                tcs.TrySetException(new InvalidOperationException(
-                    $"WMI method '{methodName}' failed with status {e.Status}: {detail}"));
-                return;
+                completedTcs.TrySetResult();
             }
-
-            tcs.TrySetResult(resultObject);
         }
 
         observer.ObjectReady += OnObjectReady;
@@ -500,6 +541,7 @@ public sealed class WmiStorageOperations : IStorageOperations
 
         using var reg = ct.Register(() =>
         {
+            Interlocked.Exchange(ref cancelledFlag, 1);
             try
             {
                 observer.Cancel();
@@ -521,44 +563,21 @@ public sealed class WmiStorageOperations : IStorageOperations
         }
         finally
         {
+            if (Volatile.Read(ref cancelledFlag) != 0)
+            {
+                // Give WMI a brief window to finish unwinding before disposing target/observer resources.
+                try
+                {
+                    await completedTcs.Task.WaitAsync(TimeSpan.FromSeconds(2), CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                }
+            }
+
             observer.ObjectReady -= OnObjectReady;
             observer.Completed -= OnCompleted;
-        }
-    }
-
-    private static uint GetUInt32(ManagementBaseObject? obj, string property)
-    {
-        if (obj is null)
-        {
-            return 0;
-        }
-
-        try
-        {
-            var val = obj[property];
-            return val is null ? 0u : Convert.ToUInt32(val, CultureInfo.InvariantCulture);
-        }
-        catch (Exception ex) when (ex is ManagementException or FormatException or InvalidCastException or OverflowException)
-        {
-            return 0;
-        }
-    }
-
-    private static uint? GetNullableUInt32(ManagementBaseObject? obj, string property)
-    {
-        if (obj is null)
-        {
-            return null;
-        }
-
-        try
-        {
-            var val = obj[property];
-            return val is null ? null : Convert.ToUInt32(val, CultureInfo.InvariantCulture);
-        }
-        catch (Exception ex) when (ex is ManagementException or FormatException or InvalidCastException or OverflowException)
-        {
-            return null;
+            Interlocked.Exchange(ref resultObject, null)?.Dispose();
         }
     }
 
@@ -586,24 +605,6 @@ public sealed class WmiStorageOperations : IStorageOperations
         }
 
         return null;
-    }
-
-    private static char? ParseDriveLetter(object? val)
-    {
-        if (val is null)
-        {
-            return null;
-        }
-
-        var ch = val switch
-        {
-            char c => c,
-            ushort u when u <= char.MaxValue => (char)u,
-            _ => val.ToString()?.Trim() is { Length: > 0 } s ? s[0] : '\0',
-        };
-
-        ch = char.ToUpperInvariant(ch);
-        return ch is >= 'A' and <= 'Z' ? ch : null;
     }
 
     private static bool IsNotSupportedException(ManagementException ex) =>

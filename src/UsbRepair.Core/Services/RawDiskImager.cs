@@ -37,6 +37,12 @@ public sealed class RawDiskImager : IDiskImager
     private const uint FsctlLockVolume = 0x00090018;
     private const uint FsctlUnlockVolume = 0x0009001C;
     private const string CheckpointPrefix = "# LastCompletedOffset:";
+    private const ulong Fat32MaxFileBytes = uint.MaxValue; // 4 GiB - 1
+    private const int ErrorInvalidHandle = 6;
+    private const int ErrorNotReady = 21;
+    private const int ErrorNoSuchDevice = 433;
+    private const int ErrorDeviceNotConnected = 1167;
+    private const int MaxConsecutiveBadSectorsBeforeDisconnectCheck = 64;
 
     private readonly Func<string, ulong, uint, IRawBlockReader> _readerFactory;
     private readonly bool _useCustomReader;
@@ -58,10 +64,16 @@ public sealed class RawDiskImager : IDiskImager
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(output);
 
-        var destPath = InputValidator.ValidateImageDestinationPath(request.DestinationImagePath, volume.DriveLetter);
+        var destPath = InputValidator.ValidateImageDestinationPath(
+            request.DestinationImagePath,
+            volume.DriveLetter,
+            request.AdditionalBlockedDriveLetters);
         var logPath = string.IsNullOrWhiteSpace(request.BadSectorLogPath)
             ? destPath + ".badsectors.log"
-            : InputValidator.ValidateImageDestinationPath(request.BadSectorLogPath, volume.DriveLetter);
+            : InputValidator.ValidateImageDestinationPath(
+                request.BadSectorLogPath,
+                volume.DriveLetter,
+                request.AdditionalBlockedDriveLetters);
 
         var sectorSize = volume.LogicalSectorSize is >= 512 and <= 65536 ? volume.LogicalSectorSize : 512u;
         string sourceDevicePath;
@@ -90,7 +102,20 @@ public sealed class RawDiskImager : IDiskImager
 
         if (request.ResumeFromExisting && File.Exists(destPath) && File.Exists(logPath))
         {
-            var (parsedOffset, parsedBad) = TryReadResumeCheckpoint(logPath, destPath, sectorSize, expectedTotalBytes);
+            var (parsedOffset, parsedBad, mismatchReason) = TryReadResumeCheckpoint(
+                logPath,
+                destPath,
+                sectorSize,
+                expectedTotalBytes,
+                sourceDevicePath,
+                volume.DiskUniqueId);
+
+            if (mismatchReason is not null)
+            {
+                output.Report($"[Imaging] Refusing to resume existing image: {mismatchReason}");
+                throw new InvalidOperationException($"Cannot resume existing image '{destPath}': {mismatchReason}");
+            }
+
             if (parsedOffset > 0 && parsedOffset < expectedTotalBytes)
             {
                 resumeOffset = parsedOffset;
@@ -99,14 +124,7 @@ public sealed class RawDiskImager : IDiskImager
             }
         }
 
-        if (!resuming)
-        {
-            CheckDestinationFreeSpace(destPath, expectedTotalBytes);
-        }
-        else
-        {
-            CheckDestinationFreeSpace(destPath, expectedTotalBytes - resumeOffset);
-        }
+        CheckDestinationFreeSpace(destPath, expectedTotalBytes, resuming ? expectedTotalBytes - resumeOffset : expectedTotalBytes);
 
         var destDir = Path.GetDirectoryName(destPath);
         if (!string.IsNullOrEmpty(destDir))
@@ -134,6 +152,7 @@ public sealed class RawDiskImager : IDiskImager
 
         return await Task.Run(() => CopyWithBadSectorRecovery(
             volume,
+            request,
             sourceDevicePath,
             expectedTotalBytes,
             sectorSize,
@@ -150,6 +169,7 @@ public sealed class RawDiskImager : IDiskImager
 
     private DiskImageResult CopyWithBadSectorRecovery(
         UsbVolumeInfo volume,
+        DiskImageRequest request,
         string sourceDevicePath,
         ulong expectedTotalBytes,
         uint sectorSize,
@@ -163,11 +183,37 @@ public sealed class RawDiskImager : IDiskImager
         IProgress<double>? percentProgress,
         CancellationToken ct)
     {
-        SafeFileHandle? volumeLockHandle = null;
+        var lockedHandles = new List<SafeFileHandle>();
         var volumeLocked = false;
-        if (!_useCustomReader && InputValidator.IsValidVolumeGuid(volume.VolumeGuid))
+        if (!_useCustomReader)
         {
-            (volumeLockHandle, volumeLocked) = TryAcquireVolumeLock(volume.VolumeGuid!, output);
+            var guidsToLock = new List<string>();
+            if (InputValidator.IsValidVolumeGuid(volume.VolumeGuid))
+            {
+                guidsToLock.Add(volume.VolumeGuid!);
+            }
+
+            if (request.ImageWholeDisk && request.AdditionalVolumeGuidsToLock is not null)
+            {
+                foreach (var guid in request.AdditionalVolumeGuidsToLock)
+                {
+                    if (InputValidator.IsValidVolumeGuid(guid) &&
+                        !guidsToLock.Contains(guid, StringComparer.OrdinalIgnoreCase))
+                    {
+                        guidsToLock.Add(guid);
+                    }
+                }
+            }
+
+            foreach (var guid in guidsToLock)
+            {
+                var (handle, locked) = TryAcquireVolumeLock(guid, output);
+                if (handle is not null && locked)
+                {
+                    lockedHandles.Add(handle);
+                    volumeLocked = true;
+                }
+            }
         }
 
         ulong offset = resumeOffset;
@@ -176,6 +222,8 @@ public sealed class RawDiskImager : IDiskImager
         var lastReportedPercent = -1;
         var stopwatch = Stopwatch.StartNew();
         ulong bytesThisSession = 0;
+        var consecutiveBadSectors = 0;
+        string? abortReason = null;
 
         try
         {
@@ -201,6 +249,8 @@ public sealed class RawDiskImager : IDiskImager
                 logWriter.WriteLine("# UsbRepair Disk Image Bad-Sector Log");
                 logWriter.WriteLine($"# StartedUtc: {DateTimeOffset.UtcNow:O}");
                 logWriter.WriteLine($"# Source: {sourceDevicePath}");
+                logWriter.WriteLine($"# DiskUniqueId: {volume.DiskUniqueId}");
+                logWriter.WriteLine($"# SerialNumber: {volume.SerialNumber.Trim()}");
                 logWriter.WriteLine($"# Destination: {destPath}");
                 logWriter.WriteLine($"# TotalBytes: {totalBytes}");
                 logWriter.WriteLine($"# SectorSize: {sectorSize}");
@@ -231,15 +281,69 @@ public sealed class RawDiskImager : IDiskImager
                         var read = reader.ReadAt(offset, buffer, toRead);
                         if (read <= 0)
                         {
+                            abortReason = $"Unexpected end-of-stream (0 bytes read) at offset {UsbVolumeInfo.FormatBytes(offset)} of {UsbVolumeInfo.FormatBytes(totalBytes)}. The USB drive may have disconnected.";
+                            output.Report($"[Imaging] ERROR: {abortReason}");
                             break;
                         }
 
-                        destStream.Write(buffer, 0, read);
-                        offset += (ulong)read;
-                        bytesThisSession += (ulong)read;
+                        var unalignedTail = read % (int)sectorSize;
+                        if (read < toRead && unalignedTail != 0 && remaining >= sectorSize)
+                        {
+                            var alignedRead = read - unalignedTail;
+                            if (alignedRead > 0)
+                            {
+                                destStream.Write(buffer, 0, alignedRead);
+                                offset += (ulong)alignedRead;
+                                bytesThisSession += (ulong)alignedRead;
+                            }
+
+                            // Handle the short/unaligned tail via single-sector reads so offsets stay sector-aligned.
+                            var tailEnd = Math.Min(totalBytes, offset + sectorSize);
+                            var sectorLen = (int)(tailEnd - offset);
+                            if (TryReadSingleSectorWithRetry(reader, offset, sectorBuffer, sectorLen, out var tailErr, out var tailFatal))
+                            {
+                                destStream.Write(sectorBuffer, 0, sectorLen);
+                                consecutiveBadSectors = 0;
+                            }
+                            else if (tailFatal)
+                            {
+                                abortReason = $"Source device disconnected or became unavailable at offset 0x{offset:X} ({tailErr}).";
+                                output.Report($"[Imaging] ERROR: {abortReason}");
+                                break;
+                            }
+                            else
+                            {
+                                Array.Clear(sectorBuffer, 0, sectorLen);
+                                destStream.Write(sectorBuffer, 0, sectorLen);
+                                badSectorOffsets.Add(offset);
+                                consecutiveBadSectors++;
+                                var lba = offset / sectorSize;
+                                logWriter.WriteLine(
+                                    string.Create(
+                                        CultureInfo.InvariantCulture,
+                                        $"BAD_SECTOR LBA={lba} OffsetBytes={offset} OffsetHex=0x{offset:X} Length={sectorLen} Error={tailErr}"));
+                            }
+
+                            offset += (ulong)sectorLen;
+                            bytesThisSession += (ulong)sectorLen;
+                        }
+                        else
+                        {
+                            destStream.Write(buffer, 0, read);
+                            offset += (ulong)read;
+                            bytesThisSession += (ulong)read;
+                            consecutiveBadSectors = 0;
+                        }
                     }
                     catch (IOException ex)
                     {
+                        if (IsDeviceDisconnectException(ex))
+                        {
+                            abortReason = $"Source device disconnected at offset 0x{offset:X} ({ex.Message}).";
+                            output.Report($"[Imaging] ERROR: {abortReason}");
+                            break;
+                        }
+
                         output.Report($"[Imaging] Read error at offset 0x{offset:X} ({ex.Message}). Dropping to sector-by-sector rescue...");
 
                         var chunkEnd = Math.Min(totalBytes, offset + (ulong)toRead);
@@ -248,11 +352,19 @@ public sealed class RawDiskImager : IDiskImager
                             ct.ThrowIfCancellationRequested();
 
                             var sectorLen = (int)Math.Min(sectorSize, chunkEnd - offset);
-                            var recovered = TryReadSingleSectorWithRetry(reader, offset, sectorBuffer, sectorLen, out var sectorErr);
+                            var recovered = TryReadSingleSectorWithRetry(reader, offset, sectorBuffer, sectorLen, out var sectorErr, out var isFatalDisconnect);
+
+                            if (isFatalDisconnect)
+                            {
+                                abortReason = $"Source device disconnected at offset 0x{offset:X} ({sectorErr}). Aborting to avoid corrupting the bad-sector log.";
+                                output.Report($"[Imaging] ERROR: {abortReason}");
+                                break;
+                            }
 
                             if (recovered)
                             {
                                 destStream.Write(sectorBuffer, 0, sectorLen);
+                                consecutiveBadSectors = 0;
                             }
                             else
                             {
@@ -260,11 +372,22 @@ public sealed class RawDiskImager : IDiskImager
                                 destStream.Write(sectorBuffer, 0, sectorLen);
 
                                 badSectorOffsets.Add(offset);
+                                consecutiveBadSectors++;
                                 var lba = offset / sectorSize;
                                 logWriter.WriteLine(
                                     string.Create(
                                         CultureInfo.InvariantCulture,
                                         $"BAD_SECTOR LBA={lba} OffsetBytes={offset} OffsetHex=0x{offset:X} Length={sectorLen} Error={sectorErr}"));
+
+                                if (consecutiveBadSectors == MaxConsecutiveBadSectorsBeforeDisconnectCheck &&
+                                    !string.IsNullOrWhiteSpace(sourceDevicePath) &&
+                                    !_useCustomReader &&
+                                    !IsDeviceAccessible(sourceDevicePath))
+                                {
+                                    abortReason = $"Source device '{sourceDevicePath}' is no longer accessible after {consecutiveBadSectors} consecutive read failures.";
+                                    output.Report($"[Imaging] ERROR: {abortReason}");
+                                    break;
+                                }
                             }
 
                             offset += (ulong)sectorLen;
@@ -273,6 +396,11 @@ public sealed class RawDiskImager : IDiskImager
 
                         logWriter.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{CheckpointPrefix} {offset}"));
                         logWriter.Flush();
+
+                        if (abortReason is not null)
+                        {
+                            break;
+                        }
                     }
 
                     var pct = totalBytes > 0 ? Math.Min(100.0, (double)offset * 100.0 / totalBytes) : 100.0;
@@ -295,6 +423,11 @@ public sealed class RawDiskImager : IDiskImager
                 logWriter.WriteLine($"# FinishedUtc: {DateTimeOffset.UtcNow:O}");
                 logWriter.WriteLine($"# BytesCopied: {offset}");
                 logWriter.WriteLine($"# BadSectorCount: {badSectorOffsets.Count}");
+                if (abortReason is not null)
+                {
+                    logWriter.WriteLine($"# IncompleteReason: {abortReason}");
+                }
+
                 logWriter.Flush();
             }
             catch (OperationCanceledException)
@@ -306,15 +439,27 @@ public sealed class RawDiskImager : IDiskImager
                 throw;
             }
 
+            var isComplete = abortReason is null && offset == totalBytes;
             var completedWithBad = badSectorOffsets.Count > 0;
-            var summary = completedWithBad
-                ? $"Image completed with {badSectorOffsets.Count} unreadable sector(s) zero-filled and logged to '{logPath}'."
-                : $"Clean sector-by-sector image completed ({UsbVolumeInfo.FormatBytes(offset)}).";
+            string summary;
+            if (!isComplete)
+            {
+                var detail = abortReason ?? $"Copied {UsbVolumeInfo.FormatBytes(offset)} of {UsbVolumeInfo.FormatBytes(totalBytes)}.";
+                summary = $"INCOMPLETE IMAGE — DO NOT wipe or format the drive yet! {detail} Resume after reconnecting the device.";
+            }
+            else if (completedWithBad)
+            {
+                summary = $"Image completed with {badSectorOffsets.Count} unreadable sector(s) zero-filled and logged to '{logPath}'.";
+            }
+            else
+            {
+                summary = $"Clean sector-by-sector image completed ({UsbVolumeInfo.FormatBytes(offset)}).";
+            }
 
             output.Report($"[Imaging] {summary}");
 
             return new DiskImageResult(
-                Succeeded: true,
+                Succeeded: isComplete,
                 CompletedWithBadSectors: completedWithBad,
                 TotalBytes: totalBytes,
                 BytesCopied: offset,
@@ -328,18 +473,27 @@ public sealed class RawDiskImager : IDiskImager
         }
         finally
         {
-            ReleaseVolumeLock(volumeLockHandle, volumeLocked);
+            foreach (var handle in lockedHandles)
+            {
+                ReleaseVolumeLock(handle, wasLocked: true);
+            }
         }
     }
 
-    internal static (ulong ResumeOffset, List<ulong> PriorBadSectors) TryReadResumeCheckpoint(
+    internal static (ulong ResumeOffset, List<ulong> PriorBadSectors, string? MismatchReason) TryReadResumeCheckpoint(
         string logPath,
         string imagePath,
         uint sectorSize,
-        ulong expectedTotalBytes)
+        ulong expectedTotalBytes,
+        string? expectedSourcePath = null,
+        string? expectedDiskUniqueId = null)
     {
         var priorBad = new List<ulong>();
         ulong lastOffset = 0;
+        string? recordedSource = null;
+        string? recordedDiskUniqueId = null;
+        ulong? recordedTotalBytes = null;
+        uint? recordedSectorSize = null;
 
         try
         {
@@ -353,6 +507,28 @@ public sealed class RawDiskImager : IDiskImager
                     if (ulong.TryParse(valuePart, CultureInfo.InvariantCulture, out var parsed))
                     {
                         lastOffset = parsed;
+                    }
+                }
+                else if (line.StartsWith("# Source:", StringComparison.Ordinal))
+                {
+                    recordedSource = line["# Source:".Length..].Trim();
+                }
+                else if (line.StartsWith("# DiskUniqueId:", StringComparison.Ordinal))
+                {
+                    recordedDiskUniqueId = line["# DiskUniqueId:".Length..].Trim();
+                }
+                else if (line.StartsWith("# TotalBytes:", StringComparison.Ordinal))
+                {
+                    if (ulong.TryParse(line["# TotalBytes:".Length..].Trim(), CultureInfo.InvariantCulture, out var tb))
+                    {
+                        recordedTotalBytes = tb;
+                    }
+                }
+                else if (line.StartsWith("# SectorSize:", StringComparison.Ordinal))
+                {
+                    if (uint.TryParse(line["# SectorSize:".Length..].Trim(), CultureInfo.InvariantCulture, out var ss))
+                    {
+                        recordedSectorSize = ss;
                     }
                 }
                 else if (line.StartsWith("BAD_SECTOR ", StringComparison.Ordinal))
@@ -371,14 +547,42 @@ public sealed class RawDiskImager : IDiskImager
                 }
             }
 
+            if (recordedSource is null || recordedTotalBytes is null || recordedSectorSize is null)
+            {
+                return (0, [], "Existing bad-sector log is missing required header metadata (# Source, # TotalBytes, # SectorSize). Start a fresh image to avoid mixing drives.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(expectedSourcePath) &&
+                !string.Equals(recordedSource, expectedSourcePath, StringComparison.OrdinalIgnoreCase))
+            {
+                return (0, [], $"Source mismatch (log='{recordedSource}', current='{expectedSourcePath}').");
+            }
+
+            if (!string.IsNullOrWhiteSpace(expectedDiskUniqueId) &&
+                !string.IsNullOrWhiteSpace(recordedDiskUniqueId) &&
+                !string.Equals(recordedDiskUniqueId, expectedDiskUniqueId, StringComparison.OrdinalIgnoreCase))
+            {
+                return (0, [], $"DiskUniqueId mismatch (log='{recordedDiskUniqueId}', current='{expectedDiskUniqueId}').");
+            }
+
+            if (recordedTotalBytes.Value != expectedTotalBytes)
+            {
+                return (0, [], $"TotalBytes mismatch (log={recordedTotalBytes.Value}, current={expectedTotalBytes}).");
+            }
+
+            if (recordedSectorSize.Value != sectorSize)
+            {
+                return (0, [], $"SectorSize mismatch (log={recordedSectorSize.Value}, current={sectorSize}).");
+            }
+
             var capped = Math.Min(Math.Min(lastOffset, fileLength), expectedTotalBytes);
             // Align backward to sector boundary to guarantee clean overwrite alignment.
             var aligned = capped - (capped % sectorSize);
-            return (aligned, priorBad);
+            return (aligned, priorBad, null);
         }
         catch (IOException)
         {
-            return (0, []);
+            return (0, [], null);
         }
     }
 
@@ -460,9 +664,11 @@ public sealed class RawDiskImager : IDiskImager
         ulong offset,
         byte[] sectorBuffer,
         int length,
-        out string? errorMessage)
+        out string? errorMessage,
+        out bool isFatalDisconnect)
     {
         errorMessage = null;
+        isFatalDisconnect = false;
         for (var attempt = 0; attempt < 2; attempt++)
         {
             try
@@ -473,15 +679,46 @@ public sealed class RawDiskImager : IDiskImager
                     return true;
                 }
 
+                if (read <= 0)
+                {
+                    errorMessage = "Device returned 0 bytes (possible disconnect).";
+                    isFatalDisconnect = true;
+                    return false;
+                }
+
                 errorMessage = $"Short read ({read}/{length} bytes)";
             }
             catch (IOException ex)
             {
                 errorMessage = ex.Message;
+                if (IsDeviceDisconnectException(ex))
+                {
+                    isFatalDisconnect = true;
+                    return false;
+                }
             }
         }
 
         return false;
+    }
+
+    private static bool IsDeviceDisconnectException(IOException ex)
+    {
+        var win32Code = ex.HResult & 0xFFFF;
+        return win32Code is ErrorDeviceNotConnected or ErrorNotReady or ErrorNoSuchDevice or ErrorInvalidHandle;
+    }
+
+    private static bool IsDeviceAccessible(string devicePath)
+    {
+        try
+        {
+            using var handle = File.OpenHandle(devicePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return !handle.IsInvalid;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private static int AlignChunkSize(int requested, uint sectorSize)
@@ -491,7 +728,7 @@ public sealed class RawDiskImager : IDiskImager
         return remainder == 0 ? clamped : clamped - remainder;
     }
 
-    private static void CheckDestinationFreeSpace(string destPath, ulong requiredBytes)
+    private static void CheckDestinationFreeSpace(string destPath, ulong totalImageBytes, ulong requiredFreeBytes)
     {
         var root = Path.GetPathRoot(destPath);
         if (string.IsNullOrWhiteSpace(root))
@@ -502,14 +739,27 @@ public sealed class RawDiskImager : IDiskImager
         try
         {
             var drive = new DriveInfo(root);
-            if (drive.IsReady && (ulong)drive.AvailableFreeSpace < requiredBytes)
+            if (!drive.IsReady)
+            {
+                return;
+            }
+
+            if (totalImageBytes > Fat32MaxFileBytes &&
+                string.Equals(drive.DriveFormat, "FAT32", StringComparison.OrdinalIgnoreCase))
             {
                 throw new IOException(
-                    $"Insufficient free space on {root}. Need {UsbVolumeInfo.FormatBytes(requiredBytes)}, available {UsbVolumeInfo.FormatBytes((ulong)drive.AvailableFreeSpace)}.");
+                    $"Destination drive {root} is formatted as FAT32, which cannot store a single file larger than 4 GB (image size: {UsbVolumeInfo.FormatBytes(totalImageBytes)}). Save the image to an exFAT or NTFS drive instead.");
+            }
+
+            if ((ulong)drive.AvailableFreeSpace < requiredFreeBytes)
+            {
+                throw new IOException(
+                    $"Insufficient free space on {root}. Need {UsbVolumeInfo.FormatBytes(requiredFreeBytes)}, available {UsbVolumeInfo.FormatBytes((ulong)drive.AvailableFreeSpace)}.");
             }
         }
-        catch (ArgumentException)
+        catch (Exception ex) when (ex is ArgumentException or UnauthorizedAccessException or DriveNotFoundException)
         {
+            // Non-drive paths or inaccessible DriveInfo; let FileStream surface any concrete write error.
         }
     }
 

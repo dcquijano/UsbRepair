@@ -105,4 +105,5 @@ public sealed record WipeDiskRequest(
     TargetFileSystem FileSystem,
     string VolumeLabel,
     bool UseGpt,
-    string ConfirmationToken);
+    string ConfirmationToken,
+    bool AllowFat32Over32GbOverride = false);

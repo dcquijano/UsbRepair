@@ -52,6 +52,16 @@ public interface IDeviceEjector
         UsbVolumeInfo volume,
         IProgress<string> output,
         CancellationToken ct);
+
+    /// <summary>
+    /// Safely flushes, locks, and dismounts all mounted volumes sharing the same physical USB disk
+    /// before issuing media eject / device eject requests.
+    /// </summary>
+    Task<OperationResult> SafeEjectDiskAsync(
+        UsbVolumeInfo volume,
+        IReadOnlyList<UsbVolumeInfo> siblingVolumes,
+        IProgress<string> output,
+        CancellationToken ct) => SafeEjectAsync(volume, output, ct);
 }
 
 public interface IAuthenticodeVerifier

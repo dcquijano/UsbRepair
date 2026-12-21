@@ -11,11 +11,16 @@ namespace UsbRepair.App.Views;
 /// </summary>
 public sealed class AuditLogViewerDialog : Form
 {
+    private const int MaxDisplayedEntries = 5000;
+
     private readonly string _auditLogPath;
     private readonly TextBox _filterBox;
     private readonly ListView _entriesListView;
     private readonly Label _countLabel;
+    private readonly List<Font> _ownedFonts = [];
     private List<AuditLogEntry> _allEntries = [];
+    private CancellationTokenSource? _loadCts;
+    private bool _wasTruncated;
 
     public AuditLogViewerDialog(string auditLogPath)
     {
@@ -30,7 +35,7 @@ public sealed class AuditLogViewerDialog : Form
         AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(940, 560);
         MinimumSize = new Size(760, 440);
-        Font = new Font("Segoe UI", 9.5f);
+        Font = TrackFont(new Font("Segoe UI", 9.5f));
 
         var layout = new TableLayoutPanel
         {
@@ -52,7 +57,7 @@ public sealed class AuditLogViewerDialog : Form
             AutoSize = false,
             AutoEllipsis = true,
             Height = 24,
-            Font = new Font(Font, FontStyle.Bold),
+            Font = TrackFont(new Font(Font, FontStyle.Bold)),
             TextAlign = ContentAlignment.MiddleLeft,
         };
         layout.Controls.Add(pathLabel, 0, 0);
@@ -87,7 +92,7 @@ public sealed class AuditLogViewerDialog : Form
         toolbar.Controls.Add(_filterBox, 1, 0);
 
         var refreshBtn = new Button { Text = "Refresh", Width = 90, Height = 28, Margin = new Padding(8, 0, 6, 0) };
-        refreshBtn.Click += (_, _) => LoadEntries();
+        refreshBtn.Click += async (_, _) => await LoadEntriesAsync().ConfigureAwait(true);
         toolbar.Controls.Add(refreshBtn, 2, 0);
 
         var openFolderBtn = new Button { Text = "Open Folder", Width = 105, Height = 28 };
@@ -110,6 +115,7 @@ public sealed class AuditLogViewerDialog : Form
         _entriesListView.Columns.Add("Drive", 55);
         _entriesListView.Columns.Add("Serial", 125);
         _entriesListView.Columns.Add("Command / Details", 265);
+        _entriesListView.DoubleClick += (_, _) => ShowSelectedEntryDetails();
         layout.Controls.Add(_entriesListView, 0, 2);
 
         var footer = new TableLayoutPanel
@@ -139,20 +145,71 @@ public sealed class AuditLogViewerDialog : Form
         Controls.Add(layout);
         CancelButton = closeBtn;
 
-        LoadEntries();
+        Shown += async (_, _) => await LoadEntriesAsync().ConfigureAwait(true);
     }
 
-    private void LoadEntries()
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _loadCts?.Cancel();
+            _loadCts?.Dispose();
+            _loadCts = null;
+            foreach (var font in _ownedFonts)
+            {
+                font.Dispose();
+            }
+
+            _ownedFonts.Clear();
+        }
+
+        base.Dispose(disposing);
+    }
+
+    private Font TrackFont(Font font)
+    {
+        _ownedFonts.Add(font);
+        return font;
+    }
+
+    private async Task LoadEntriesAsync()
+    {
+        _loadCts?.Cancel();
+        _loadCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _loadCts = cts;
+
+        _countLabel.Text = "Loading audit log...";
+        try
+        {
+            var (loaded, truncated) = await Task.Run(() => ReadEntries(_auditLogPath, cts.Token), cts.Token)
+                .ConfigureAwait(true);
+            if (IsDisposed || cts.IsCancellationRequested)
+            {
+                return;
+            }
+
+            _allEntries = loaded;
+            _wasTruncated = truncated;
+            PopulateFilteredList();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private static (List<AuditLogEntry> Entries, bool Truncated) ReadEntries(string logPath, CancellationToken ct)
     {
         var loaded = new List<AuditLogEntry>();
-        if (File.Exists(_auditLogPath))
+        if (File.Exists(logPath))
         {
             try
             {
-                using var fs = new FileStream(_auditLogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var fs = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 using var reader = new StreamReader(fs);
                 while (reader.ReadLine() is { } line)
                 {
+                    ct.ThrowIfCancellationRequested();
                     if (string.IsNullOrWhiteSpace(line))
                     {
                         continue;
@@ -176,10 +233,14 @@ public sealed class AuditLogViewerDialog : Form
             }
         }
 
-        // Show newest events first for fast technician diagnostics.
         loaded.Reverse();
-        _allEntries = loaded;
-        PopulateFilteredList();
+        var truncated = loaded.Count > MaxDisplayedEntries;
+        if (truncated)
+        {
+            loaded.RemoveRange(MaxDisplayedEntries, loaded.Count - MaxDisplayedEntries);
+        }
+
+        return (loaded, truncated);
     }
 
     private void PopulateFilteredList()
@@ -200,7 +261,10 @@ public sealed class AuditLogViewerDialog : Form
 
         foreach (var e in filtered)
         {
-            var item = new ListViewItem(e.TimestampUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+            var item = new ListViewItem(e.TimestampUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture))
+            {
+                Tag = e,
+            };
             item.SubItems.Add(e.Action);
             item.SubItems.Add(e.Outcome);
             item.SubItems.Add(e.DiskNumber.ToString(CultureInfo.InvariantCulture));
@@ -226,7 +290,45 @@ public sealed class AuditLogViewerDialog : Form
         }
 
         _entriesListView.EndUpdate();
-        _countLabel.Text = $"Showing {filtered.Count} of {_allEntries.Count} audit event(s).";
+        var truncationNote = _wasTruncated ? $" (capped to newest {MaxDisplayedEntries:N0})" : string.Empty;
+        _countLabel.Text = $"Showing {filtered.Count} of {_allEntries.Count} audit event(s){truncationNote}. Double-click a row to view full details.";
+    }
+
+    private void ShowSelectedEntryDetails()
+    {
+        if (_entriesListView.SelectedItems.Count == 0 ||
+            _entriesListView.SelectedItems[0].Tag is not AuditLogEntry entry)
+        {
+            return;
+        }
+
+        var text = string.Join(
+            Environment.NewLine,
+            $"Timestamp (UTC): {entry.TimestampUtc:O}",
+            $"Action:          {entry.Action}",
+            $"Outcome:         {entry.Outcome}",
+            $"Disk #:          {entry.DiskNumber}",
+            $"Disk UniqueId:   {entry.DiskUniqueId}",
+            $"Disk Serial:     {entry.DiskSerial}",
+            $"Drive Letter:    {entry.DriveLetter ?? "(None)"}",
+            $"Volume GUID:     {entry.VolumeGuid ?? "(None)"}",
+            $"Command:         {entry.CommandSummary}",
+            $"Details:         {entry.Details ?? "(None)"}");
+
+        try
+        {
+            Clipboard.SetText(text);
+            MessageBox.Show(
+                this,
+                text + Environment.NewLine + Environment.NewLine + "(Copied to clipboard.)",
+                "Audit Log Entry Details",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+        }
+        catch (System.Runtime.InteropServices.ExternalException)
+        {
+            MessageBox.Show(this, text, "Audit Log Entry Details", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
     }
 
     private void OpenAuditFolder()
@@ -236,12 +338,28 @@ public sealed class AuditLogViewerDialog : Form
             var dir = Path.GetDirectoryName(_auditLogPath);
             if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
             {
-                Process.Start(new ProcessStartInfo
+                var explorerPath = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                    "explorer.exe");
+                var safePath = _auditLogPath.Replace("\"", string.Empty, StringComparison.Ordinal);
+                var safeDir = dir.Replace("\"", string.Empty, StringComparison.Ordinal);
+
+                var psi = new ProcessStartInfo
                 {
-                    FileName = "explorer.exe",
-                    Arguments = File.Exists(_auditLogPath) ? $"/select,\"{_auditLogPath}\"" : $"\"{dir}\"",
-                    UseShellExecute = true,
-                });
+                    FileName = explorerPath,
+                    UseShellExecute = false,
+                };
+
+                if (File.Exists(_auditLogPath))
+                {
+                    psi.ArgumentList.Add($"/select,{safePath}");
+                }
+                else
+                {
+                    psi.ArgumentList.Add(safeDir);
+                }
+
+                Process.Start(psi);
             }
         }
         catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception)

@@ -104,7 +104,7 @@ dotnet test UsbRepair.sln --filter "Category=Integration"
 
 ## Release Publish, MSI Installer & Code Signing
 
-The WiX v5 installer produces a standalone per-machine 64-bit MSI (`UsbRepair-1.0.0-win-x64.msi`) that:
+The WiX v5 installer produces a standalone per-machine 64-bit MSI (`UsbRepair-1.2.0-win-x64.msi`) that:
 - Installs `UsbRepair.exe` and `README.md` to `C:\Program Files\UsbRepair\`.
 - Adds Start Menu shortcuts for **USB Repair Tool** and **Uninstall USB Repair Tool** (`msiexec.exe /x [ProductCode]`), plus a toggleable **Desktop Shortcut** feature in Custom Setup.
 - Enforces a **strict one-time installation restriction per PC**: writes a permanent machine marker (`HKLM\SOFTWARE\UsbRepair\InstallConsumed = 1`), disables Modify and Repair (`ARPNOMODIFY=1`, `ARPNOREPAIR=1`), allows in-place upgrades (`WIX_UPGRADE_DETECTED`) via the built-in **Check Updates** updater, and blocks fresh reinstalls after uninstalling (while keeping Uninstall fully functional via Start Menu or Windows Settings → Apps → Installed Apps).
@@ -120,8 +120,8 @@ dotnet build installer\UsbRepair.Installer\UsbRepair.Installer.wixproj -c Releas
 .\scripts\publish-and-sign.ps1 -CertThumbprint "<YOUR_CERT_SHA1>"
 
 # Publish a new versioned GitHub Release automatically via tag push (runs .github/workflows/release.yml)
-git tag -a v1.0.0 -m "USB Repair Tool v1.0.0"
-git push origin v1.0.0
+git tag -a v1.2.0 -m "USB Repair Tool v1.2.0"
+git push origin v1.2.0
 ```
 
 See [CHANGELOG.md](CHANGELOG.md) for version history and release notes.

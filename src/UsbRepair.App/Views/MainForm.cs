@@ -41,14 +41,20 @@ public sealed class MainForm : Form, IMainView
     private const int WmDeviceChange = 0x0219;
     private const int DbtDeviceArrival = 0x8000;
     private const int DbtDeviceRemoveComplete = 0x8004;
-    private const int DbtDevNodesChanged = 0x0007;
+    private const int DbtDevTypVolume = 0x00000002;
+    private const int DbtDevTypDeviceInterface = 0x00000005;
+    private const int MaxLogCharacters = 250_000;
+    private const int LogTrimToCharacters = 125_000;
 
     private const string DefaultActionHint =
         "Hover or focus any action button for details. USB drives auto-refresh on plug-in/removal. For drives with I/O errors, use 'Create Disk Image...' first.";
 
     private MainPresenter? _presenter;
     private IReadOnlyList<UsbVolumeInfo> _displayedVolumes = [];
+    private readonly List<Font> _ownedFonts = [];
+    private string _focusedDescription = DefaultActionHint;
     private bool _allowSilentExitForUpdate;
+    private bool _closeWhenIdle;
 
     public MainForm()
     {
@@ -58,7 +64,7 @@ public sealed class MainForm : Form, IMainView
         AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(1080, 740);
         MinimumSize = new Size(920, 640);
-        Font = new Font("Segoe UI", 9.5f);
+        Font = TrackFont(new Font("Segoe UI", 9.5f));
         TryApplyEmbeddedAppIcon();
 
         _toolTip = new ToolTip
@@ -109,7 +115,7 @@ public sealed class MainForm : Form, IMainView
         var titleLabel = new Label
         {
             Text = "USB Storage Devices (Detected by BusType = USB; Boot/System Disks Excluded)",
-            Font = new Font(Font, FontStyle.Bold),
+            Font = TrackFont(new Font(Font, FontStyle.Bold)),
             Dock = DockStyle.Fill,
             AutoSize = false,
             AutoEllipsis = true,
@@ -122,7 +128,7 @@ public sealed class MainForm : Form, IMainView
         {
             Text = elevated ? "Elevated: Administrator" : "Not Elevated (Limited)",
             ForeColor = elevated ? Color.DarkGreen : Color.DarkRed,
-            Font = new Font(Font, FontStyle.Bold),
+            Font = TrackFont(new Font(Font, FontStyle.Bold)),
             AutoSize = true,
             Anchor = AnchorStyles.Right,
             Padding = new Padding(8, 4, 10, 0),
@@ -305,7 +311,7 @@ public sealed class MainForm : Form, IMainView
             ReadOnly = true,
             ScrollBars = ScrollBars.Both,
             WordWrap = false,
-            Font = new Font("Consolas", 9f),
+            Font = TrackFont(new Font("Consolas", 9f)),
             BackColor = Color.FromArgb(24, 24, 27),
             ForeColor = Color.FromArgb(228, 228, 231),
         };
@@ -391,7 +397,7 @@ public sealed class MainForm : Form, IMainView
             Height = 20,
             TextAlign = ContentAlignment.MiddleLeft,
             LinkColor = Color.FromArgb(22, 62, 128),
-            Font = new Font(Font.FontFamily, 8.5f),
+            Font = TrackFont(new Font(Font.FontFamily, 8.5f)),
             Margin = new Padding(0, 2, 8, 0),
         };
         _auditPathLink.LinkClicked += (_, _) => _presenter?.OnOpenAuditLogClicked();
@@ -404,7 +410,7 @@ public sealed class MainForm : Form, IMainView
             Text = $"v{appVersion} · Developed by Darius Q. Cumpio",
             AutoSize = true,
             ForeColor = SystemColors.ControlDarkDark,
-            Font = new Font(Font.FontFamily, 8.5f, FontStyle.Italic),
+            Font = TrackFont(new Font(Font.FontFamily, 8.5f, FontStyle.Italic)),
             Anchor = AnchorStyles.Right,
             Margin = new Padding(8, 2, 0, 0),
         };
@@ -513,7 +519,7 @@ public sealed class MainForm : Form, IMainView
         {
             itemToReselect.Selected = true;
         }
-        else if (_drivesListView.Items.Count > 0)
+        else if (previousIdentity is null && _drivesListView.Items.Count > 0)
         {
             _drivesListView.Items[0].Selected = true;
         }
@@ -540,6 +546,12 @@ public sealed class MainForm : Form, IMainView
         _wipeButton.Enabled = !isBusy;
         _cancelButton.Enabled = isBusy;
         UseWaitCursor = isBusy;
+
+        if (!isBusy && _closeWhenIdle)
+        {
+            _closeWhenIdle = false;
+            BeginInvoke(Close);
+        }
     }
 
     public void SetStatus(string statusText)
@@ -574,6 +586,22 @@ public sealed class MainForm : Form, IMainView
         }
 
         var line = $"[{DateTime.Now:HH:mm:ss}] {message}{Environment.NewLine}";
+        if (_logBox.TextLength + line.Length > MaxLogCharacters)
+        {
+            var keep = _logBox.Text[^Math.Min(_logBox.TextLength, LogTrimToCharacters)..];
+            var firstNewLine = keep.IndexOf(Environment.NewLine, StringComparison.Ordinal);
+            if (firstNewLine >= 0)
+            {
+                keep = keep[(firstNewLine + Environment.NewLine.Length)..];
+            }
+
+            _logBox.Text = "[Log truncated to keep UI responsive — full history is preserved in audit.jsonl]" +
+                           Environment.NewLine + keep + line;
+            _logBox.SelectionStart = _logBox.TextLength;
+            _logBox.ScrollToCaret();
+            return;
+        }
+
         _logBox.AppendText(line);
     }
 
@@ -595,6 +623,21 @@ public sealed class MainForm : Form, IMainView
         };
 
         return sfd.ShowDialog(this) == DialogResult.OK ? sfd.FileName : null;
+    }
+
+    public bool ConfirmImageWholeDisk(UsbVolumeInfo volume)
+    {
+        var res = MessageBox.Show(
+            this,
+            $"Choose imaging scope for Disk {volume.DiskNumber} ({volume.EffectiveModel}):\n\n" +
+            $"• Click Yes to image the ENTIRE physical disk (recommended — preserves partition table & all partitions).\n" +
+            $"• Click No to image ONLY volume {volume.DriveSelector ?? volume.VolumeGuid}.",
+            "Disk Image Scope",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Question,
+            MessageBoxDefaultButton.Button1);
+
+        return res == DialogResult.Yes;
     }
 
     public bool ConfirmResumeExistingImage(string imagePath)
@@ -734,8 +777,13 @@ public sealed class MainForm : Form, IMainView
         }
 
         control.MouseEnter += (_, _) => _actionDescriptionLabel.Text = description;
-        control.Enter += (_, _) => _actionDescriptionLabel.Text = description;
-        control.MouseLeave += (_, _) => _actionDescriptionLabel.Text = DefaultActionHint;
+        control.Enter += (_, _) =>
+        {
+            _focusedDescription = description;
+            _actionDescriptionLabel.Text = description;
+        };
+        control.Leave += (_, _) => _focusedDescription = DefaultActionHint;
+        control.MouseLeave += (_, _) => _actionDescriptionLabel.Text = _focusedDescription;
     }
 
     private static string WrapTooltipText(string text, int maxLineLength)
@@ -780,10 +828,14 @@ public sealed class MainForm : Form, IMainView
         if (m.Msg == WmDeviceChange)
         {
             var eventType = m.WParam.ToInt32();
-            if (eventType is DbtDeviceArrival or DbtDeviceRemoveComplete or DbtDevNodesChanged)
+            if (eventType is DbtDeviceArrival or DbtDeviceRemoveComplete && m.LParam != IntPtr.Zero)
             {
-                _deviceChangeDebounceTimer.Stop();
-                _deviceChangeDebounceTimer.Start();
+                var deviceType = System.Runtime.InteropServices.Marshal.ReadInt32(m.LParam, 4);
+                if (deviceType is DbtDevTypVolume or DbtDevTypDeviceInterface)
+                {
+                    _deviceChangeDebounceTimer.Stop();
+                    _deviceChangeDebounceTimer.Start();
+                }
             }
         }
     }
@@ -795,6 +847,12 @@ public sealed class MainForm : Form, IMainView
             _deviceChangeDebounceTimer.Stop();
             _deviceChangeDebounceTimer.Dispose();
             _toolTip.Dispose();
+            foreach (var font in _ownedFonts)
+            {
+                font.Dispose();
+            }
+
+            _ownedFonts.Clear();
         }
 
         base.Dispose(disposing);
@@ -841,9 +899,15 @@ public sealed class MainForm : Form, IMainView
 
         if (_presenter?.IsBusy == true)
         {
+            if (_closeWhenIdle)
+            {
+                e.Cancel = true;
+                return;
+            }
+
             var confirm = MessageBox.Show(
                 this,
-                "An operation is currently running. Cancel it and exit?",
+                "An operation is currently running. Cancel it cleanly and exit once it stops?",
                 "Operation In Progress",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning,
@@ -855,8 +919,17 @@ public sealed class MainForm : Form, IMainView
                 return;
             }
 
+            _closeWhenIdle = true;
+            e.Cancel = true;
             _presenter.OnCancelClicked();
+            return;
         }
+    }
+
+    private Font TrackFont(Font font)
+    {
+        _ownedFonts.Add(font);
+        return font;
     }
 
     private void TryApplyEmbeddedAppIcon()

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using UsbRepair.Core.Interfaces;
 
@@ -8,11 +9,14 @@ namespace UsbRepair.Core.Services;
 /// Safe external process runner:
 /// - Uses <see cref="ProcessStartInfo.ArgumentList"/> exclusively (zero shell-quoting bugs).
 /// - Closes standard input immediately so interactive prompts (e.g., locale-dependent Y/N) can never hang.
+/// - Uses the Windows OEM code page for console utilities (falling back to UTF-8 if unavailable).
 /// - Streams stdout and stderr via <see cref="IProgress{T}"/>.
 /// - Terminates the entire process tree on cancellation via <c>process.Kill(entireProcessTree: true)</c>.
 /// </summary>
 public sealed class ProcessRunner : IProcessRunner
 {
+    private static readonly Lazy<Encoding> ConsoleEncoding = new(ResolveConsoleEncoding);
+
     public async Task<int> RunAsync(
         string exe,
         IReadOnlyList<string> args,
@@ -28,6 +32,7 @@ public sealed class ProcessRunner : IProcessRunner
         ArgumentNullException.ThrowIfNull(output);
         ct.ThrowIfCancellationRequested();
 
+        var encoding = ConsoleEncoding.Value;
         var startInfo = new ProcessStartInfo
         {
             FileName = exe.Trim(),
@@ -36,8 +41,8 @@ public sealed class ProcessRunner : IProcessRunner
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             RedirectStandardInput = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
+            StandardOutputEncoding = encoding,
+            StandardErrorEncoding = encoding,
         };
 
         foreach (var arg in args)
@@ -149,6 +154,19 @@ public sealed class ProcessRunner : IProcessRunner
         catch (System.ComponentModel.Win32Exception)
         {
             // Process terminating or inaccessible.
+        }
+    }
+
+    private static Encoding ResolveConsoleEncoding()
+    {
+        try
+        {
+            var oemCodePage = CultureInfo.CurrentCulture.TextInfo.OEMCodePage;
+            return Encoding.GetEncoding(oemCodePage);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+        {
+            return Encoding.UTF8;
         }
     }
 }

@@ -536,6 +536,8 @@ public sealed class MainPresenter : IDisposable
             return;
         }
 
+        var imageWholeDisk = string.IsNullOrWhiteSpace(selected.VolumeGuid) || _view.ConfirmImageWholeDisk(selected);
+
         var resumeExisting = File.Exists(destPath) &&
                              File.Exists(destPath + ".badsectors.log") &&
                              _view.ConfirmResumeExistingImage(destPath);
@@ -543,7 +545,7 @@ public sealed class MainPresenter : IDisposable
         var request = new DiskImageRequest(
             Target: selected.ToIdentity(),
             DestinationImagePath: destPath,
-            ImageWholeDisk: true,
+            ImageWholeDisk: imageWholeDisk,
             ResumeFromExisting: resumeExisting);
 
         var result = await _repairService

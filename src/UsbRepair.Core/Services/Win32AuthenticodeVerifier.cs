@@ -12,14 +12,17 @@ namespace UsbRepair.Core.Services;
 public sealed class Win32AuthenticodeVerifier : IAuthenticodeVerifier
 {
     private const uint WtdUiNone = 2;
-    private const uint WtdRevokeNone = 0;
+    private const uint WtdRevokeWholeChain = 1;
     private const uint WtdChoiceFile = 1;
     private const uint WtdStateActionVerify = 1;
     private const uint WtdStateActionClose = 2;
+    private const uint WtdRevocationCheckChainExcludeRoot = 0x00000080;
+    private const uint WtdCacheOnlyUrlRetrieval = 0x00001000;
 
     private const uint TrustENoSignature = 0x800B0100;
     private const uint TrustESubjectFormUnknown = 0x800B0003;
     private const uint TrustEProviderUnknown = 0x800B0001;
+    private const uint CryptERevocationOffline = 0x80092013;
 
     private static readonly Guid ActionGenericVerifyV2 = new("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
 
@@ -33,8 +36,41 @@ public sealed class Win32AuthenticodeVerifier : IAuthenticodeVerifier
         }
 
         var fullPath = Path.GetFullPath(filePath);
-        var fileInfoPtr = IntPtr.Zero;
+        var status = InvokeWinVerifyTrust(fullPath, cacheOnlyRevocation: false);
 
+        // If online CRL/OCSP is unreachable (e.g., offline technician PC), retry with cached revocation data.
+        if (status == CryptERevocationOffline)
+        {
+            status = InvokeWinVerifyTrust(fullPath, cacheOnlyRevocation: true);
+        }
+
+        if (status == 0)
+        {
+            var (subject, thumbprint) = TryReadSignerInfo(fullPath);
+            return new AuthenticodeCheckResult(
+                AuthenticodeStatus.ValidSignature,
+                string.IsNullOrWhiteSpace(subject)
+                    ? "Valid Authenticode signature verified (revocation checked)."
+                    : $"Valid Authenticode signature verified (Signer: {subject}).",
+                subject,
+                thumbprint);
+        }
+
+        if (status is TrustENoSignature or TrustESubjectFormUnknown or TrustEProviderUnknown)
+        {
+            return new AuthenticodeCheckResult(
+                AuthenticodeStatus.NotSigned,
+                "File is not Authenticode-signed (integrity validated via SHA256SUMS.txt).");
+        }
+
+        return new AuthenticodeCheckResult(
+            AuthenticodeStatus.InvalidOrUntrusted,
+            $"Authenticode signature verification failed (WinVerifyTrust 0x{status:X8}).");
+    }
+
+    private static uint InvokeWinVerifyTrust(string fullPath, bool cacheOnlyRevocation)
+    {
+        var fileInfoPtr = IntPtr.Zero;
         try
         {
             var fileInfo = new WinTrustFileInfo
@@ -48,14 +84,18 @@ public sealed class Win32AuthenticodeVerifier : IAuthenticodeVerifier
             fileInfoPtr = Marshal.AllocCoTaskMem(Marshal.SizeOf<WinTrustFileInfo>());
             Marshal.StructureToPtr(fileInfo, fileInfoPtr, fDeleteOld: false);
 
+            var provFlags = WtdRevocationCheckChainExcludeRoot |
+                            (cacheOnlyRevocation ? WtdCacheOnlyUrlRetrieval : 0u);
+
             var data = new WinTrustData
             {
                 cbStruct = (uint)Marshal.SizeOf<WinTrustData>(),
                 dwUIChoice = WtdUiNone,
-                fdwRevocationChecks = WtdRevokeNone,
+                fdwRevocationChecks = WtdRevokeWholeChain,
                 dwUnionChoice = WtdChoiceFile,
                 pFile = fileInfoPtr,
                 dwStateAction = WtdStateActionVerify,
+                dwProvFlags = provFlags,
             };
 
             var action = ActionGenericVerifyV2;
@@ -64,28 +104,7 @@ public sealed class Win32AuthenticodeVerifier : IAuthenticodeVerifier
             // Always close the WinTrust state handle cleanly.
             data.dwStateAction = WtdStateActionClose;
             _ = WinVerifyTrust(IntPtr.Zero, ref action, ref data);
-
-            if (status == 0)
-            {
-                var subject = TryReadSignerSubject(fullPath);
-                return new AuthenticodeCheckResult(
-                    AuthenticodeStatus.ValidSignature,
-                    string.IsNullOrWhiteSpace(subject)
-                        ? "Valid Authenticode signature verified."
-                        : $"Valid Authenticode signature verified (Signer: {subject}).",
-                    subject);
-            }
-
-            if (status is TrustENoSignature or TrustESubjectFormUnknown or TrustEProviderUnknown)
-            {
-                return new AuthenticodeCheckResult(
-                    AuthenticodeStatus.NotSigned,
-                    "File is not Authenticode-signed (integrity validated via SHA256SUMS.txt).");
-            }
-
-            return new AuthenticodeCheckResult(
-                AuthenticodeStatus.InvalidOrUntrusted,
-                $"Authenticode signature verification failed (WinVerifyTrust 0x{status:X8}).");
+            return status;
         }
         finally
         {
@@ -97,17 +116,16 @@ public sealed class Win32AuthenticodeVerifier : IAuthenticodeVerifier
         }
     }
 
-    private static string? TryReadSignerSubject(string filePath)
+    private static (string? Subject, string? Thumbprint) TryReadSignerInfo(string filePath)
     {
         try
         {
-            // X509CertificateLoader handles signed PE/MSI certificates cleanly where supported.
             using var cert = X509CertificateLoader.LoadCertificateFromFile(filePath);
-            return cert.Subject;
+            return (cert.Subject, cert.Thumbprint);
         }
         catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or IOException)
         {
-            return null;
+            return (null, null);
         }
     }
 

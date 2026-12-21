@@ -142,6 +142,14 @@ public sealed class SafetyGuard
                 $"Volume GUID changed ('{expectedIdentity.VolumeGuid}' -> '{liveVolume.VolumeGuid ?? "(none)"}').");
         }
 
+        if (expectedIdentity.PartitionNumber is { } expectedPartition &&
+            liveVolume.PartitionNumber != expectedPartition &&
+            string.IsNullOrWhiteSpace(expectedIdentity.VolumeGuid))
+        {
+            reasons.Add(
+                $"Partition number changed from {expectedPartition} to {liveVolume.PartitionNumber?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "(none)"}. Refresh and re-select.");
+        }
+
         if (expectedIdentity.ObservedDriveLetter is { } expectedLetter &&
             liveVolume.DriveLetter is { } liveLetter &&
             char.ToUpperInvariant(expectedLetter) != char.ToUpperInvariant(liveLetter))

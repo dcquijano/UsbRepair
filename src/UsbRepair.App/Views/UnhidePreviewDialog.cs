@@ -9,6 +9,7 @@ namespace UsbRepair.App.Views;
 /// </summary>
 public sealed class UnhidePreviewDialog : Form
 {
+    private readonly List<Font> _ownedFonts = [];
     private readonly CheckBox _deleteShortcutsCheckBox;
 
     public bool DeleteFlaggedShortcuts => _deleteShortcutsCheckBox.Checked;
@@ -26,7 +27,7 @@ public sealed class UnhidePreviewDialog : Form
         AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(760, 560);
         MinimumSize = new Size(640, 460);
-        Font = new Font("Segoe UI", 9.5f);
+        Font = TrackFont(new Font("Segoe UI", 9.5f));
 
         var layout = new TableLayoutPanel
         {
@@ -63,7 +64,7 @@ public sealed class UnhidePreviewDialog : Form
             Text = malwareText,
             AutoSize = true,
             MaximumSize = new Size(710, 0),
-            Font = new Font(Font, FontStyle.Bold),
+            Font = TrackFont(new Font(Font, FontStyle.Bold)),
             ForeColor = preparation.MalwareScan?.Status switch
             {
                 MalwareScanStatus.Clean => Color.DarkGreen,
@@ -132,7 +133,7 @@ public sealed class UnhidePreviewDialog : Form
             Checked = false,
             AutoSize = true,
             ForeColor = Color.DarkRed,
-            Font = new Font(Font, FontStyle.Bold),
+            Font = TrackFont(new Font(Font, FontStyle.Bold)),
             Text = $"Also safely delete {plan.SuspiciousShortcuts.Count} flagged shortcut-virus .lnk clone(s) (logged to audit.jsonl)",
             Margin = new Padding(0, 8, 0, 2),
         };
@@ -175,5 +176,26 @@ public sealed class UnhidePreviewDialog : Form
         Controls.Add(layout);
         AcceptButton = null;
         CancelButton = cancelButton;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            foreach (var font in _ownedFonts)
+            {
+                font.Dispose();
+            }
+
+            _ownedFonts.Clear();
+        }
+
+        base.Dispose(disposing);
+    }
+
+    private Font TrackFont(Font font)
+    {
+        _ownedFonts.Add(font);
+        return font;
     }
 }

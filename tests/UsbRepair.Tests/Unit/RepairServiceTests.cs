@@ -136,7 +136,7 @@ public sealed class RepairServiceTests
         Assert.Equal(ChkdskOutcome.CouldNotCheckOrFix, res.Value.ChkdskStatus);
         Assert.True(res.Value.SuggestImagingFirst);
         Assert.Single(_processRunner.Invocations);
-        Assert.Equal("chkdsk.exe", _processRunner.Invocations[0].Exe);
+        Assert.Equal(Path.Combine(Environment.SystemDirectory, "chkdsk.exe"), _processRunner.Invocations[0].Exe);
         Assert.Equal(["E:", "/f", "/x"], _processRunner.Invocations[0].Args);
     }
 
@@ -226,5 +226,62 @@ public sealed class RepairServiceTests
         Assert.False(res.Succeeded);
         Assert.Contains("BitLocker", res.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Empty(_storageOps.RepairCalls);
+    }
+
+    [Fact]
+    public async Task RepairVolumeAsync_DeepScanWithoutDriveLetterFailsGracefully()
+    {
+        var unmounted = TestVolumes.SafeUsbFlash(driveLetter: null);
+        _driveProvider.Volumes = [unmounted];
+
+        var res = await CreateService().RepairVolumeAsync(unmounted.ToIdentity(), RepairMode.DeepBadSectorRecovery, _log, CancellationToken.None);
+
+        Assert.False(res.Succeeded);
+        Assert.Empty(_processRunner.Invocations);
+    }
+
+    [Fact]
+    public async Task RepairVolumeAsync_EscalatesSpotFixToOfflineWhenRequested()
+    {
+        var usb = TestVolumes.SafeUsbFlash();
+        _driveProvider.Volumes = [usb];
+        _storageOps.RepairHandler = (_, action, _) => action switch
+        {
+            StorageRepairAction.Scan => Task.FromResult(
+                new StorageRepairResult(0, VolumeRepairStatus.ScanErrorsFoundNeedSpotFix, false, "Needs SpotFix")),
+            StorageRepairAction.SpotFix => Task.FromResult(
+                new StorageRepairResult(0, VolumeRepairStatus.NeedOfflineScanAndFix, false, "Needs Offline")),
+            StorageRepairAction.OfflineScanAndFix => Task.FromResult(
+                new StorageRepairResult(0, VolumeRepairStatus.ErrorsFixed, false, "Offline fixed")),
+            _ => throw new InvalidOperationException("Unexpected action"),
+        };
+
+        var res = await CreateService().RepairVolumeAsync(usb.ToIdentity(), RepairMode.ScanAndFix, _log, CancellationToken.None);
+
+        Assert.True(res.Succeeded);
+        Assert.Equal(
+            [StorageRepairAction.Scan, StorageRepairAction.SpotFix, StorageRepairAction.OfflineScanAndFix],
+            _storageOps.RepairCalls);
+    }
+
+    [Fact]
+    public async Task CreateDiskImageAsync_BlocksSavingOntoSiblingPartitionOfSameDisk()
+    {
+        var part1 = TestVolumes.SafeUsbFlash(driveLetter: 'E') with { PartitionNumber = 1 };
+        var part2 = TestVolumes.SafeUsbFlash(driveLetter: 'G') with
+        {
+            PartitionNumber = 2,
+            VolumeGuid = @"\\?\Volume{22222222-3333-4444-5555-666666666666}\",
+        };
+        _driveProvider.Volumes = [part1, part2];
+
+        var res = await CreateService().CreateDiskImageAsync(
+            new DiskImageRequest(part1.ToIdentity(), @"G:\backup.img"),
+            _log,
+            null,
+            CancellationToken.None);
+
+        Assert.False(res.Succeeded);
+        Assert.Equal(0, _diskImager.CallCount);
     }
 }

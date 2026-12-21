@@ -52,6 +52,18 @@ public sealed class InputValidatorTests
             InputValidator.ValidateImageDestinationPath(@"E:\backup.img", sourceDriveLetter: 'E'));
 
         Assert.Throws<ArgumentException>(() =>
+            InputValidator.ValidateImageDestinationPath(@"\\?\E:\backup.img", sourceDriveLetter: 'E'));
+
+        Assert.Throws<ArgumentException>(() =>
+            InputValidator.ValidateImageDestinationPath(@"\\localhost\E$\backup.img", sourceDriveLetter: 'E'));
+
+        Assert.Throws<ArgumentException>(() =>
+            InputValidator.ValidateImageDestinationPath(@"\\127.0.0.1\E$\backup.img", sourceDriveLetter: 'E'));
+
+        Assert.Throws<ArgumentException>(() =>
+            InputValidator.ValidateImageDestinationPath(@"G:\backup.img", sourceDriveLetter: 'E', blockedDriveLetters: ['G']));
+
+        Assert.Throws<ArgumentException>(() =>
             InputValidator.ValidateImageDestinationPath(@"relative\backup.img", sourceDriveLetter: 'E'));
 
         var ok = InputValidator.ValidateImageDestinationPath(@"D:\Backups\usb.img", sourceDriveLetter: 'E');

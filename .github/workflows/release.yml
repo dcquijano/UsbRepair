@@ -29,17 +29,27 @@ jobs:
       - name: Resolve release version and tag
         id: meta
         shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            $ver = "${{ inputs.version }}".Trim().TrimStart('v')
+          if ($env:EVENT_NAME -eq "workflow_dispatch") {
+            $ver = $env:INPUT_VERSION.Trim().TrimStart('v')
             $tag = "v$ver"
           } else {
-            $tag = "${{ github.ref_name }}"
+            $tag = $env:REF_NAME
             $ver = $tag.TrimStart('v')
           }
 
           if ($ver -notmatch '^\d+\.\d+\.\d+$') {
             throw "Version '$ver' must match semantic version MAJOR.MINOR.PATCH (e.g. 1.0.0)."
+          }
+
+          [xml]$props = Get-Content -Raw -Encoding UTF8 Directory.Build.props
+          $propsVersion = $props.Project.PropertyGroup.Version
+          if ($propsVersion -and $propsVersion -ne $ver) {
+            throw "Release tag version '$ver' does not match Directory.Build.props <Version>$propsVersion</Version>."
           }
 
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -55,13 +65,11 @@ jobs:
         run: dotnet restore UsbRepair.sln
 
       - name: Build solution (Release, versioned)
-        run: >
-          dotnet build UsbRepair.sln
-          -c Release
-          --no-restore
-          -p:Version=${{ steps.meta.outputs.version }}
-          -p:AssemblyVersion=${{ steps.meta.outputs.version }}.0
-          -p:FileVersion=${{ steps.meta.outputs.version }}.0
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        shell: pwsh
+        run: |
+          dotnet build UsbRepair.sln -c Release --no-restore "-p:Version=$env:RELEASE_VERSION" "-p:AssemblyVersion=$env:RELEASE_VERSION.0" "-p:FileVersion=$env:RELEASE_VERSION.0"
 
       - name: Run unit tests
         run: dotnet test UsbRepair.sln -c Release --no-build --filter "Category!=Integration"
@@ -72,6 +80,7 @@ jobs:
       - name: Publish self-contained binary and build MSI installer (with optional code signing)
         shell: pwsh
         env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
           SIGNING_PFX_BASE64: ${{ secrets.SIGNING_PFX_BASE64 }}
           SIGNING_PFX_PASSWORD: ${{ secrets.SIGNING_PFX_PASSWORD }}
           SIGNING_TIMESTAMP_URL: ${{ secrets.SIGNING_TIMESTAMP_URL }}
@@ -80,7 +89,7 @@ jobs:
           try {
             $publishParams = @{
               Configuration = "Release"
-              Version       = "${{ steps.meta.outputs.version }}"
+              Version       = $env:RELEASE_VERSION
             }
 
             if (-not [string]::IsNullOrWhiteSpace($env:SIGNING_PFX_BASE64)) {
@@ -106,9 +115,13 @@ jobs:
       - name: Extract release notes and title from CHANGELOG.md
         id: notes
         shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          COMMIT_SHA: ${{ github.sha }}
         run: |
-          $ver = "${{ steps.meta.outputs.version }}"
-          $tag = "${{ steps.meta.outputs.tag }}"
+          $ver = $env:RELEASE_VERSION
+          $tag = $env:RELEASE_TAG
           $changelog = Get-Content -Raw -Encoding UTF8 CHANGELOG.md
           $escapedVer = [regex]::Escape($ver)
           $pattern = "(?ms)^## \[$escapedVer\][^\r\n]*\r?\n(.*?)(?=^## \[|\z)"
@@ -125,7 +138,7 @@ jobs:
             }
             $body = $section
           } else {
-            $body = "## USB Repair Tool $tag`n`nRelease $tag built from commit ``${{ github.sha }}``.`n`nDeveloped by Darius Q. Cumpio."
+            $body = "## USB Repair Tool $tag`n`nRelease $tag built from commit ``$env:COMMIT_SHA``.`n`nDeveloped by Darius Q. Cumpio."
           }
 
           $checksums = Get-Content -Raw "publish/win-x64/SHA256SUMS.txt"
@@ -142,11 +155,16 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          RELEASE_TITLE: ${{ steps.notes.outputs.title }}
+          NOTES_FILE: ${{ steps.notes.outputs.notes_file }}
+          IS_PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          $tag = "${{ steps.meta.outputs.tag }}"
-          $ver = "${{ steps.meta.outputs.version }}"
-          $title = "${{ steps.notes.outputs.title }}"
-          $notesFile = "${{ steps.notes.outputs.notes_file }}"
+          $tag = $env:RELEASE_TAG
+          $ver = $env:RELEASE_VERSION
+          $title = $env:RELEASE_TITLE
+          $notesFile = $env:NOTES_FILE
           $msiPath = "publish/win-x64/UsbRepair-$ver-win-x64.msi"
           $exePath = "publish/win-x64/UsbRepair.exe"
           $sumsPath = "publish/win-x64/SHA256SUMS.txt"
@@ -166,7 +184,7 @@ jobs:
           } else {
             Write-Host "Creating GitHub Release $tag..."
             $createArgs = @('release', 'create', $tag, $msiPath, $exePath, $sumsPath, '--title', $title, '--notes-file', $notesFile)
-            if ("${{ inputs.prerelease }}" -eq "true") {
+            if ($env:IS_PRERELEASE -eq "true") {
               $createArgs += '--prerelease'
             }
             & gh @createArgs

@@ -79,28 +79,28 @@ public sealed class WmiDriveProvider : IDriveProvider
                 continue;
             }
 
-            var diskNumber = GetUInt32(disk, "Number");
-            var diskUniqueId = GetString(disk, "UniqueId");
-            var diskObjectId = GetString(disk, "ObjectId");
-            var friendlyName = GetString(disk, "FriendlyName");
-            var model = GetString(disk, "Model");
-            var manufacturer = GetString(disk, "Manufacturer");
-            var serialNumber = GetString(disk, "SerialNumber");
+            var diskNumber = WmiPropertyReader.GetUInt32(disk, "Number");
+            var diskUniqueId = WmiPropertyReader.GetString(disk, "UniqueId");
+            var diskObjectId = WmiPropertyReader.GetString(disk, "ObjectId");
+            var friendlyName = WmiPropertyReader.GetString(disk, "FriendlyName");
+            var model = WmiPropertyReader.GetString(disk, "Model");
+            var manufacturer = WmiPropertyReader.GetString(disk, "Manufacturer");
+            var serialNumber = WmiPropertyReader.GetString(disk, "SerialNumber");
             if (string.IsNullOrWhiteSpace(serialNumber))
             {
-                serialNumber = GetString(disk, "AdapterSerialNumber");
+                serialNumber = WmiPropertyReader.GetString(disk, "AdapterSerialNumber");
             }
 
-            var busType = (DiskBusType)GetUInt16(disk, "BusType");
-            var diskSize = GetUInt64(disk, "Size");
-            var logicalSectorSize = GetUInt32(disk, "LogicalSectorSize", fallback: 512);
-            var isBootDisk = GetBool(disk, "IsBoot");
-            var isSystemDisk = GetBool(disk, "IsSystem");
-            var bootFromDisk = GetBool(disk, "BootFromDisk");
-            var isReadOnly = GetBool(disk, "IsReadOnly");
-            var isOffline = GetBool(disk, "IsOffline");
-            var diskHealth = MapHealthStatus(GetUInt16(disk, "HealthStatus"));
-            var partitionStyle = MapPartitionStyle(GetUInt16(disk, "PartitionStyle"));
+            var busType = (DiskBusType)WmiPropertyReader.GetUInt16(disk, "BusType");
+            var diskSize = WmiPropertyReader.GetUInt64(disk, "Size");
+            var logicalSectorSize = WmiPropertyReader.GetUInt32(disk, "LogicalSectorSize", fallback: 512);
+            var isBootDisk = WmiPropertyReader.GetBool(disk, "IsBoot");
+            var isSystemDisk = WmiPropertyReader.GetBool(disk, "IsSystem");
+            var bootFromDisk = WmiPropertyReader.GetBool(disk, "BootFromDisk");
+            var isReadOnly = WmiPropertyReader.GetBool(disk, "IsReadOnly");
+            var isOffline = WmiPropertyReader.GetBool(disk, "IsOffline");
+            var diskHealth = MapHealthStatus(WmiPropertyReader.GetUInt16(disk, "HealthStatus"));
+            var partitionStyle = MapPartitionStyle(WmiPropertyReader.GetUInt16(disk, "PartitionStyle"));
 
             var partitionSnapshots = ReadPartitionsForDisk(disk, ct);
 
@@ -236,12 +236,12 @@ public sealed class WmiDriveProvider : IDriveProvider
 
                 var volumes = ReadVolumesForPartition(part, ct);
                 list.Add(new PartitionSnapshot(
-                    PartitionNumber: GetUInt32(part, "PartitionNumber"),
-                    DriveLetter: GetDriveLetter(part, "DriveLetter"),
-                    IsBoot: GetBool(part, "IsBoot"),
-                    IsSystem: GetBool(part, "IsSystem"),
-                    IsReadOnly: GetBool(part, "IsReadOnly"),
-                    Size: GetUInt64(part, "Size"),
+                    PartitionNumber: WmiPropertyReader.GetUInt32(part, "PartitionNumber"),
+                    DriveLetter: WmiPropertyReader.GetDriveLetter(part, "DriveLetter"),
+                    IsBoot: WmiPropertyReader.GetBool(part, "IsBoot"),
+                    IsSystem: WmiPropertyReader.GetBool(part, "IsSystem"),
+                    IsReadOnly: WmiPropertyReader.GetBool(part, "IsReadOnly"),
+                    Size: WmiPropertyReader.GetUInt64(part, "Size"),
                     Volumes: volumes));
             }
         }
@@ -271,14 +271,14 @@ public sealed class WmiDriveProvider : IDriveProvider
                 }
 
                 list.Add(new VolumeSnapshot(
-                    UniqueId: GetString(vol, "UniqueId"),
-                    ObjectId: GetString(vol, "ObjectId"),
-                    DriveLetter: GetDriveLetter(vol, "DriveLetter"),
-                    FileSystem: GetString(vol, "FileSystem"),
-                    FileSystemLabel: GetString(vol, "FileSystemLabel"),
-                    Size: GetUInt64(vol, "Size"),
-                    SizeRemaining: GetNullableUInt64(vol, "SizeRemaining"),
-                    HealthStatus: MapHealthStatus(GetUInt16(vol, "HealthStatus"))));
+                    UniqueId: WmiPropertyReader.GetString(vol, "UniqueId"),
+                    ObjectId: WmiPropertyReader.GetString(vol, "ObjectId"),
+                    DriveLetter: WmiPropertyReader.GetDriveLetter(vol, "DriveLetter"),
+                    FileSystem: WmiPropertyReader.GetString(vol, "FileSystem"),
+                    FileSystemLabel: WmiPropertyReader.GetString(vol, "FileSystemLabel"),
+                    Size: WmiPropertyReader.GetUInt64(vol, "Size"),
+                    SizeRemaining: WmiPropertyReader.GetNullableUInt64(vol, "SizeRemaining"),
+                    HealthStatus: MapHealthStatus(WmiPropertyReader.GetUInt16(vol, "HealthStatus"))));
             }
         }
         catch (ManagementException)
@@ -287,121 +287,6 @@ public sealed class WmiDriveProvider : IDriveProvider
         }
 
         return list;
-    }
-
-    private static string GetString(ManagementBaseObject obj, string property)
-    {
-        try
-        {
-            return obj[property]?.ToString()?.Trim() ?? string.Empty;
-        }
-        catch (ManagementException)
-        {
-            return string.Empty;
-        }
-    }
-
-    private static bool GetBool(ManagementBaseObject obj, string property)
-    {
-        try
-        {
-            return obj[property] is bool b && b;
-        }
-        catch (ManagementException)
-        {
-            return false;
-        }
-    }
-
-    private static ushort GetUInt16(ManagementBaseObject obj, string property)
-    {
-        try
-        {
-            var val = obj[property];
-            return val is null ? (ushort)0 : Convert.ToUInt16(val, System.Globalization.CultureInfo.InvariantCulture);
-        }
-        catch (Exception ex) when (ex is ManagementException or FormatException or InvalidCastException or OverflowException)
-        {
-            return 0;
-        }
-    }
-
-    private static uint GetUInt32(ManagementBaseObject obj, string property, uint fallback = 0)
-    {
-        try
-        {
-            var val = obj[property];
-            return val is null ? fallback : Convert.ToUInt32(val, System.Globalization.CultureInfo.InvariantCulture);
-        }
-        catch (Exception ex) when (ex is ManagementException or FormatException or InvalidCastException or OverflowException)
-        {
-            return fallback;
-        }
-    }
-
-    private static ulong GetUInt64(ManagementBaseObject obj, string property)
-    {
-        try
-        {
-            var val = obj[property];
-            return val is null ? 0UL : Convert.ToUInt64(val, System.Globalization.CultureInfo.InvariantCulture);
-        }
-        catch (Exception ex) when (ex is ManagementException or FormatException or InvalidCastException or OverflowException)
-        {
-            return 0UL;
-        }
-    }
-
-    private static ulong? GetNullableUInt64(ManagementBaseObject obj, string property)
-    {
-        try
-        {
-            var val = obj[property];
-            return val is null ? null : Convert.ToUInt64(val, System.Globalization.CultureInfo.InvariantCulture);
-        }
-        catch (Exception ex) when (ex is ManagementException or FormatException or InvalidCastException or OverflowException)
-        {
-            return null;
-        }
-    }
-
-    private static char? GetDriveLetter(ManagementBaseObject obj, string property)
-    {
-        try
-        {
-            var val = obj[property];
-            if (val is null)
-            {
-                return null;
-            }
-
-            char candidate;
-            if (val is char c)
-            {
-                candidate = c;
-            }
-            else if (val is ushort u && u <= char.MaxValue)
-            {
-                candidate = (char)u;
-            }
-            else
-            {
-                var str = val.ToString();
-                if (string.IsNullOrWhiteSpace(str))
-                {
-                    return null;
-                }
-
-                candidate = str.Trim()[0];
-            }
-
-            candidate = char.ToUpperInvariant(candidate);
-            return candidate is >= 'A' and <= 'Z' ? candidate : null;
-        }
-        catch (ManagementException)
-        {
-            return null;
-        }
     }
 
     private static string MapHealthStatus(ushort code) => code switch
@@ -435,10 +320,10 @@ public sealed class WmiDriveProvider : IDriveProvider
                     continue;
                 }
 
-                var deviceId = GetString(vol, "DeviceID");
-                var driveLetter = GetString(vol, "DriveLetter");
-                var lockStatus = GetUInt32(vol, "LockStatus");
-                var protectionStatus = GetUInt32(vol, "ProtectionStatus");
+                var deviceId = WmiPropertyReader.GetString(vol, "DeviceID");
+                var driveLetter = WmiPropertyReader.GetString(vol, "DriveLetter");
+                var lockStatus = WmiPropertyReader.GetUInt32(vol, "LockStatus");
+                var protectionStatus = WmiPropertyReader.GetUInt32(vol, "ProtectionStatus");
 
                 // LockStatus: 0 = Unlocked, 1 = Locked.
                 var isLocked = lockStatus == 1;

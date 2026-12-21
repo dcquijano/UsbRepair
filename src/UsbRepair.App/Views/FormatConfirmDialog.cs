@@ -13,6 +13,7 @@ namespace UsbRepair.App.Views;
 /// </summary>
 public sealed class FormatConfirmDialog : Form
 {
+    private readonly List<Font> _ownedFonts = [];
     private readonly UsbVolumeInfo _volume;
     private readonly bool _isDiskWipe;
 
@@ -46,7 +47,7 @@ public sealed class FormatConfirmDialog : Form
         ShowInTaskbar = false;
         AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(575, 485);
-        Font = new Font("Segoe UI", 9.5f);
+        Font = TrackFont(new Font("Segoe UI", 9.5f));
 
         var root = new TableLayoutPanel
         {
@@ -65,7 +66,7 @@ public sealed class FormatConfirmDialog : Form
                 ? "WARNING: ALL PARTITIONS AND DATA ON THIS ENTIRE PHYSICAL USB DISK WILL BE PERMANENTLY ERASED."
                 : "WARNING: ALL DATA ON THIS USB VOLUME WILL BE PERMANENTLY ERASED.",
             ForeColor = Color.DarkRed,
-            Font = new Font(Font, FontStyle.Bold),
+            Font = TrackFont(new Font(Font, FontStyle.Bold)),
             AutoSize = true,
             MaximumSize = new Size(520, 0),
             Margin = new Padding(0, 0, 0, 10),
@@ -79,7 +80,7 @@ public sealed class FormatConfirmDialog : Form
             ReadOnly = true,
             BorderStyle = BorderStyle.FixedSingle,
             BackColor = SystemColors.Info,
-            Font = new Font("Consolas", 9f),
+            Font = TrackFont(new Font("Consolas", 9f)),
             Height = 112,
             Dock = DockStyle.Fill,
             TabStop = false,
@@ -112,7 +113,7 @@ public sealed class FormatConfirmDialog : Form
             ForeColor = SystemColors.GrayText,
             AutoSize = true,
             MaximumSize = new Size(525, 0),
-            Font = new Font(Font.FontFamily, 8.5f),
+            Font = TrackFont(new Font(Font.FontFamily, 8.5f)),
             Margin = new Padding(0, 2, 0, 4),
         };
         root.Controls.Add(_fileSystemHintLabel, 0, 3);
@@ -121,7 +122,7 @@ public sealed class FormatConfirmDialog : Form
         _sizeWarningLabel = new Label
         {
             ForeColor = Color.DarkOrange,
-            Font = new Font(Font, FontStyle.Bold),
+            Font = TrackFont(new Font(Font, FontStyle.Bold)),
             AutoSize = true,
             MaximumSize = new Size(525, 0),
             Visible = false,
@@ -156,7 +157,7 @@ public sealed class FormatConfirmDialog : Form
         var confirmPrompt = new Label
         {
             Text = $"Type {expectedToken} below to enable the destructive action:",
-            Font = new Font(Font, FontStyle.Bold),
+            Font = TrackFont(new Font(Font, FontStyle.Bold)),
             AutoSize = true,
             Margin = new Padding(0, 4, 0, 4),
         };
@@ -319,5 +320,26 @@ public sealed class FormatConfirmDialog : Form
 
         DialogResult = DialogResult.OK;
         Close();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            foreach (var font in _ownedFonts)
+            {
+                font.Dispose();
+            }
+
+            _ownedFonts.Clear();
+        }
+
+        base.Dispose(disposing);
+    }
+
+    private Font TrackFont(Font font)
+    {
+        _ownedFonts.Add(font);
+        return font;
     }
 }

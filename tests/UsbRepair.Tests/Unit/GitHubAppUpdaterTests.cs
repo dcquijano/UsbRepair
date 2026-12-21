@@ -157,7 +157,9 @@ public sealed class GitHubAppUpdaterTests : IDisposable
     {
         var stagedExe = Path.Combine(_tempDir, "v1.2.0", "UsbRepair.exe");
         Directory.CreateDirectory(Path.GetDirectoryName(stagedExe)!);
-        File.WriteAllText(stagedExe, "new-exe");
+        var stagedBytes = Encoding.UTF8.GetBytes("new-exe");
+        File.WriteAllBytes(stagedExe, stagedBytes);
+        var stagedHash = Convert.ToHexString(SHA256.HashData(stagedBytes)).ToLowerInvariant();
 
         var update = new AppUpdateInfo(
             new Version(1, 2, 0),
@@ -176,7 +178,7 @@ public sealed class GitHubAppUpdaterTests : IDisposable
             true,
             UpdateInstallMode.PortableExecutableReplace,
             stagedExe,
-            new string('b', 64),
+            stagedHash,
             update,
             "ok");
 
@@ -189,7 +191,76 @@ public sealed class GitHubAppUpdaterTests : IDisposable
         Assert.True(File.Exists(scriptPath));
         var scriptText = File.ReadAllText(scriptPath);
         Assert.Contains("$targetPid = 9999", scriptText, StringComparison.Ordinal);
+        Assert.Contains("$started = $false", scriptText, StringComparison.Ordinal);
         Assert.Contains(@"D:\Tools\UsbRepair.exe", scriptText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void IsInstalledUnderProgramFiles_DoesNotMatchPrefixSiblingDirectory()
+    {
+        var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        Assert.True(GitHubAppUpdater.IsInstalledUnderProgramFiles(Path.Combine(pf, "UsbRepair", "UsbRepair.exe")));
+        Assert.False(GitHubAppUpdater.IsInstalledUnderProgramFiles(pf + "2\\UsbRepair.exe"));
+    }
+
+    [Fact]
+    public async Task CheckForUpdatesAsync_BlocksRedirectToUntrustedHostBeforeConnecting()
+    {
+        var requestedHosts = new List<string>();
+        using var http = new HttpClient(new StubHttpHandler(req =>
+        {
+            requestedHosts.Add(req.RequestUri!.Host);
+            var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+            redirect.Headers.Location = new Uri("https://evil.example.com/latest.json");
+            return redirect;
+        }));
+        using var updater = new GitHubAppUpdater(http, stagingRootDirectory: _tempDir);
+
+        var res = await updater.CheckForUpdatesAsync(new Version(1, 0, 0));
+        Assert.False(res.Succeeded);
+        Assert.DoesNotContain("evil.example.com", requestedHosts);
+    }
+
+    [Fact]
+    public async Task DownloadAndVerifyUpdateAsync_RejectsUnpinnedSignerThumbprint()
+    {
+        var payloadBytes = Encoding.UTF8.GetBytes("signed-by-other-cert");
+        var validHash = Convert.ToHexString(SHA256.HashData(payloadBytes)).ToLowerInvariant();
+        var sums = $"{validHash}  UsbRepair-1.2.0-win-x64.msi\n";
+
+        var update = new AppUpdateInfo(
+            new Version(1, 2, 0),
+            "v1.2.0",
+            "v1.2.0",
+            string.Empty,
+            string.Empty,
+            "https://github.com/dcquijano/UsbRepair/releases/download/v1.2.0/UsbRepair-1.2.0-win-x64.msi",
+            "UsbRepair-1.2.0-win-x64.msi",
+            null,
+            null,
+            "https://github.com/dcquijano/UsbRepair/releases/download/v1.2.0/SHA256SUMS.txt",
+            null);
+
+        using var http = new HttpClient(new StubHttpHandler(req =>
+            req.RequestUri!.AbsoluteUri.EndsWith("SHA256SUMS.txt", StringComparison.Ordinal)
+                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(sums) }
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payloadBytes) }));
+
+        var otherSigner = new FakeAuthenticodeVerifier
+        {
+            ResultToReturn = new AuthenticodeCheckResult(AuthenticodeStatus.ValidSignature, "Valid", "CN=Other", "DEADBEEF"),
+        };
+
+        using var updater = new GitHubAppUpdater(
+            http,
+            stagingRootDirectory: _tempDir,
+            authenticodeVerifier: otherSigner,
+            requireAuthenticodeSignature: true,
+            pinnedSignerThumbprints: ["AABBCCDD"]);
+
+        var res = await updater.DownloadAndVerifyUpdateAsync(update, preferMsi: true, new SyncProgress<string>(), null);
+        Assert.False(res.Succeeded);
+        Assert.Contains("pinned publisher certificate", res.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

@@ -73,6 +73,40 @@ public sealed class UnhideServiceTests : IDisposable
         Assert.True((File.GetAttributes(recycleFile) & FileAttributes.Hidden) != 0);
     }
 
+    [Fact]
+    public void BuildPreview_FlagsSubfolderSuspiciousShortcutAndIgnoresBenignShellLink()
+    {
+        var subDir = Path.Combine(_tempRoot, "Nested");
+        Directory.CreateDirectory(subDir);
+
+        var hiddenDoc = Path.Combine(subDir, "Report.docx");
+        File.WriteAllText(hiddenDoc, "data");
+        File.SetAttributes(hiddenDoc, FileAttributes.Hidden | FileAttributes.System);
+
+        // Valid Shell Link magic header (0x4C 0x00 0x00 0x00) with suspicious cmd.exe target -> MUST be flagged
+        var badLnk = Path.Combine(subDir, "Report.lnk");
+        var badBytes = new byte[64];
+        badBytes[0] = 0x4C;
+        System.Text.Encoding.ASCII.GetBytes("cmd.exe /c start").CopyTo(badBytes, 8);
+        File.WriteAllBytes(badLnk, badBytes);
+
+        var hiddenBenign = Path.Combine(subDir, "Benign.docx");
+        File.WriteAllText(hiddenBenign, "data");
+        File.SetAttributes(hiddenBenign, FileAttributes.Hidden);
+
+        // Valid Shell Link header with benign target -> NOT flagged
+        var goodLnk = Path.Combine(subDir, "Benign.lnk");
+        var goodBytes = new byte[64];
+        goodBytes[0] = 0x4C;
+        System.Text.Encoding.ASCII.GetBytes("D:\\Documents\\Benign.docx").CopyTo(goodBytes, 8);
+        File.WriteAllBytes(goodLnk, goodBytes);
+
+        var plan = UnhideService.BuildPreviewCore(TestVolumes.SafeUsbFlash().ToIdentity(), _tempRoot, new SyncProgress<string>(), CancellationToken.None);
+
+        Assert.Contains(plan.SuspiciousShortcuts, s => s.EndsWith("Report.lnk", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(plan.SuspiciousShortcuts, s => s.EndsWith("Benign.lnk", StringComparison.OrdinalIgnoreCase));
+    }
+
     public void Dispose()
     {
         try

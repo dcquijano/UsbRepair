@@ -8,6 +8,8 @@ namespace UsbRepair.App.Views;
 /// </summary>
 public sealed class UpdateAvailableDialog : Form
 {
+    private readonly List<Font> _ownedFonts = [];
+
     public UpdateAvailableDialog(Version currentVersion, AppUpdateInfo update, bool willUseMsi)
     {
         ArgumentNullException.ThrowIfNull(currentVersion);
@@ -21,7 +23,7 @@ public sealed class UpdateAvailableDialog : Form
         AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(640, 470);
         MinimumSize = new Size(540, 380);
-        Font = new Font("Segoe UI", 9.5f);
+        Font = TrackFont(new Font("Segoe UI", 9.5f));
 
         var layout = new TableLayoutPanel
         {
@@ -40,7 +42,7 @@ public sealed class UpdateAvailableDialog : Form
         var heading = new Label
         {
             Text = update.ReleaseTitle,
-            Font = new Font(Font, FontStyle.Bold),
+            Font = TrackFont(new Font(Font, FontStyle.Bold)),
             ForeColor = Color.FromArgb(22, 62, 128),
             AutoSize = false,
             Height = 26,
@@ -87,7 +89,7 @@ public sealed class UpdateAvailableDialog : Form
             ReadOnly = true,
             ScrollBars = ScrollBars.Vertical,
             WordWrap = true,
-            Font = new Font("Consolas", 9f),
+            Font = TrackFont(new Font("Consolas", 9f)),
             BackColor = SystemColors.Window,
             Text = string.IsNullOrWhiteSpace(update.ReleaseNotes)
                 ? $"Release {update.TagName} is available on GitHub."
@@ -126,5 +128,26 @@ public sealed class UpdateAvailableDialog : Form
         Controls.Add(layout);
         AcceptButton = installButton;
         CancelButton = laterButton;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            foreach (var font in _ownedFonts)
+            {
+                font.Dispose();
+            }
+
+            _ownedFonts.Clear();
+        }
+
+        base.Dispose(disposing);
+    }
+
+    private Font TrackFont(Font font)
+    {
+        _ownedFonts.Add(font);
+        return font;
     }
 }

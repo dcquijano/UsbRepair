@@ -42,10 +42,29 @@ function Invoke-CodeSign([string]$filePath, [string]$signtoolPath) {
         $signArgs += @('/sha1', $CertThumbprint)
     }
     elseif (-not [string]::IsNullOrWhiteSpace($PfxPath)) {
-        $signArgs += @('/f', $PfxPath)
         if (-not [string]::IsNullOrWhiteSpace($PfxPassword)) {
-            $signArgs += @('/p', $PfxPassword)
+            $securePwd = ConvertTo-SecureString -String $PfxPassword -AsPlainText -Force
+            $imported = Import-PfxCertificate -FilePath $PfxPath -CertStoreLocation 'Cert:\CurrentUser\My' -Password $securePwd
+            try {
+                $signArgs += @('/sha1', $imported.Thumbprint)
+                Write-Host "Signing $filePath using temporary certificate store entry..."
+                & $signtoolPath @signArgs $filePath
+                if ($LASTEXITCODE -ne 0) {
+                    throw "signtool failed for '$filePath' with exit code $LASTEXITCODE."
+                }
+            }
+            finally {
+                Remove-Item -Path "Cert:\CurrentUser\My\$($imported.Thumbprint)" -Force -ErrorAction SilentlyContinue
+            }
+
+            & $signtoolPath verify /pa /v $filePath
+            if ($LASTEXITCODE -ne 0) {
+                throw "Signature verification failed for '$filePath'."
+            }
+            return
         }
+
+        $signArgs += @('/f', $PfxPath)
     }
 
     $signArgs += $filePath
@@ -120,7 +139,14 @@ if (-not $SkipInstaller) {
         throw "MSI installer build failed with exit code $LASTEXITCODE."
     }
 
-    $msiSource = Get-ChildItem (Join-Path $PSScriptRoot "..\installer\UsbRepair.Installer\bin") -Recurse -Filter '*.msi' -ErrorAction SilentlyContinue |
+    $msiBinDir = Join-Path $PSScriptRoot "..\installer\UsbRepair.Installer\bin"
+    $expectedMsiFilter = if (-not [string]::IsNullOrWhiteSpace($Version)) {
+        "UsbRepair-$($Version.Trim().TrimStart('v'))-win-x64.msi"
+    } else {
+        '*.msi'
+    }
+
+    $msiSource = Get-ChildItem $msiBinDir -Recurse -Filter $expectedMsiFilter -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending |
         Select-Object -First 1
 

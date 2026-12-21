@@ -123,9 +123,14 @@ public static partial class InputValidator
 
     /// <summary>
     /// Validates an output path for disk imaging, ensuring it is an absolute local path
-    /// and does NOT reside on the failing source volume itself.
+    /// and does NOT reside on the failing source volume (or any partition on the same physical disk),
+    /// even via extended-length paths (<c>\\?\X:\</c>), loopback admin shares (<c>\\localhost\X$\</c>),
+    /// or directory symlinks/junctions.
     /// </summary>
-    public static string ValidateImageDestinationPath(string? destinationPath, char? sourceDriveLetter)
+    public static string ValidateImageDestinationPath(
+        string? destinationPath,
+        char? sourceDriveLetter,
+        IReadOnlyCollection<char>? blockedDriveLetters = null)
     {
         if (string.IsNullOrWhiteSpace(destinationPath))
         {
@@ -139,19 +144,178 @@ public static partial class InputValidator
         }
 
         var fullPath = Path.GetFullPath(trimmed);
-        var root = Path.GetPathRoot(fullPath);
-        if (sourceDriveLetter is { } letter &&
-            !string.IsNullOrEmpty(root) &&
-            root.Length >= 2 &&
-            char.ToUpperInvariant(root[0]) == char.ToUpperInvariant(letter) &&
-            root[1] == ':')
+
+        var forbidden = new HashSet<char>();
+        if (sourceDriveLetter is { } src)
         {
-            throw new ArgumentException(
-                $"Destination image file cannot be saved onto the source drive ({char.ToUpperInvariant(letter)}:).",
-                nameof(destinationPath));
+            forbidden.Add(char.ToUpperInvariant(src));
+        }
+
+        if (blockedDriveLetters is not null)
+        {
+            foreach (var ch in blockedDriveLetters)
+            {
+                if (ch is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z'))
+                {
+                    forbidden.Add(char.ToUpperInvariant(ch));
+                }
+            }
+        }
+
+        if (forbidden.Count > 0)
+        {
+            CheckPathAgainstForbiddenDrives(fullPath, forbidden);
+
+            var resolved = TryResolveNearestExistingTarget(fullPath);
+            if (!string.IsNullOrEmpty(resolved) &&
+                !string.Equals(resolved, fullPath, StringComparison.OrdinalIgnoreCase))
+            {
+                CheckPathAgainstForbiddenDrives(resolved, forbidden);
+            }
         }
 
         return fullPath;
+    }
+
+    private static void CheckPathAgainstForbiddenDrives(string path, HashSet<char> forbiddenDrives)
+    {
+        var extracted = TryExtractDriveLetterFromPath(path);
+        if (extracted is { } letter && forbiddenDrives.Contains(letter))
+        {
+            throw new ArgumentException(
+                $"Destination image file cannot be saved onto the source drive or another partition on the same physical disk ({letter}:).",
+                nameof(path));
+        }
+    }
+
+    internal static char? TryExtractDriveLetterFromPath(string path)
+    {
+        var span = path.AsSpan().Trim();
+        if (span.Length < 2)
+        {
+            return null;
+        }
+
+        // Standard drive path: "E:\..." or "E:..."
+        if (char.IsAsciiLetter(span[0]) && span[1] == ':')
+        {
+            return char.ToUpperInvariant(span[0]);
+        }
+
+        // Extended-length or device prefix: "\\?\E:\...", "\\.\E:\..."
+        if ((span.StartsWith(@"\\?\", StringComparison.Ordinal) || span.StartsWith(@"\\.\", StringComparison.Ordinal)) &&
+            span.Length >= 6 &&
+            char.IsAsciiLetter(span[4]) &&
+            span[5] == ':')
+        {
+            return char.ToUpperInvariant(span[4]);
+        }
+
+        // Extended UNC prefix: "\\?\UNC\localhost\E$\..."
+        var uncBody = span.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)
+            ? span[8..]
+            : span.StartsWith(@"\\", StringComparison.Ordinal)
+                ? span[2..]
+                : ReadOnlySpan<char>.Empty;
+
+        if (!uncBody.IsEmpty)
+        {
+            var sep = uncBody.IndexOfAny('\\', '/');
+            if (sep > 0)
+            {
+                var host = uncBody[..sep];
+                var rest = uncBody[(sep + 1)..];
+                if (IsLoopbackHost(host) && rest.Length >= 2 && char.IsAsciiLetter(rest[0]) && rest[1] == '$' &&
+                    (rest.Length == 2 || rest[2] is '\\' or '/'))
+                {
+                    return char.ToUpperInvariant(rest[0]);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsLoopbackHost(ReadOnlySpan<char> host) =>
+        host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+        host.Equals("127.0.0.1", StringComparison.Ordinal) ||
+        host.Equals("::1", StringComparison.Ordinal) ||
+        host.Equals(".", StringComparison.Ordinal) ||
+        host.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase);
+
+    private static string? TryResolveNearestExistingTarget(string fullPath)
+    {
+        try
+        {
+            var current = fullPath;
+            var suffix = new Stack<string>();
+
+            while (!string.IsNullOrEmpty(current) && !File.Exists(current) && !Directory.Exists(current))
+            {
+                var parent = Path.GetDirectoryName(current);
+                if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+                {
+                    return null;
+                }
+
+                suffix.Push(Path.GetFileName(current));
+                current = parent;
+            }
+
+            if (string.IsNullOrEmpty(current))
+            {
+                return null;
+            }
+
+            FileSystemInfo info = Directory.Exists(current)
+                ? new DirectoryInfo(current)
+                : new FileInfo(current);
+
+            var target = info.ResolveLinkTarget(returnFinalTarget: true);
+            if (target is null)
+            {
+                // Walk ancestors to catch junctions/symlinks higher in the path.
+                var ancestor = Path.GetDirectoryName(current);
+                while (!string.IsNullOrEmpty(ancestor))
+                {
+                    var dirInfo = new DirectoryInfo(ancestor);
+                    var dirTarget = dirInfo.ResolveLinkTarget(returnFinalTarget: true);
+                    if (dirTarget is not null)
+                    {
+                        var relative = Path.GetRelativePath(ancestor, current);
+                        var rebuilt = Path.Combine(dirTarget.FullName, relative);
+                        while (suffix.Count > 0)
+                        {
+                            rebuilt = Path.Combine(rebuilt, suffix.Pop());
+                        }
+
+                        return Path.GetFullPath(rebuilt);
+                    }
+
+                    var next = Path.GetDirectoryName(ancestor);
+                    if (string.Equals(next, ancestor, StringComparison.OrdinalIgnoreCase))
+                    {
+                        break;
+                    }
+
+                    ancestor = next;
+                }
+
+                return null;
+            }
+
+            var resolved = target.FullName;
+            while (suffix.Count > 0)
+            {
+                resolved = Path.Combine(resolved, suffix.Pop());
+            }
+
+            return Path.GetFullPath(resolved);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
     }
 
     /// <summary>

@@ -67,27 +67,6 @@ public sealed class UnhideService : IUnhideService
         var skippedProtected = new List<string>();
         var suspiciousShortcuts = new List<string>();
 
-        // Index root-level .lnk stems to detect classic shortcut-virus clones (e.g., hidden "Docs" + "Docs.lnk").
-        var rootLnkStems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        try
-        {
-            foreach (var file in Directory.EnumerateFiles(normalizedRoot, "*.lnk", SearchOption.TopDirectoryOnly))
-            {
-                ct.ThrowIfCancellationRequested();
-                var stem = Path.GetFileNameWithoutExtension(file);
-                if (!string.IsNullOrWhiteSpace(stem))
-                {
-                    rootLnkStems.Add(stem);
-                }
-            }
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
-
         var stack = new Stack<(string DirPath, bool IsRoot)>();
         stack.Push((normalizedRoot, true));
 
@@ -95,6 +74,27 @@ public sealed class UnhideService : IUnhideService
         {
             ct.ThrowIfCancellationRequested();
             var (currentDir, isRoot) = stack.Pop();
+
+            // Index .lnk stems in the current folder so subfolder shortcut-virus clones are caught too.
+            var dirLnkMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                foreach (var lnkFile in Directory.EnumerateFiles(currentDir, "*.lnk", SearchOption.TopDirectoryOnly))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var stem = Path.GetFileNameWithoutExtension(lnkFile);
+                    if (!string.IsNullOrWhiteSpace(stem) && IsSuspiciousShortcutFile(lnkFile))
+                    {
+                        dirLnkMap[stem] = lnkFile;
+                    }
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
 
             IEnumerable<string> subDirs;
             try
@@ -136,10 +136,10 @@ public sealed class UnhideService : IUnhideService
 
                 if ((attrs & AttributesToStrip) != 0)
                 {
-                    var hasShortcutSibling = isRoot && rootLnkStems.Contains(name);
-                    if (hasShortcutSibling)
+                    var hasShortcutSibling = dirLnkMap.TryGetValue(name, out var lnkPath);
+                    if (hasShortcutSibling && lnkPath is not null)
                     {
-                        suspiciousShortcuts.Add(Path.Combine(normalizedRoot, $"{name}.lnk"));
+                        suspiciousShortcuts.Add(lnkPath);
                     }
 
                     var proposed = ComputeProposedAttributes(attrs, isDirectory: true);
@@ -189,12 +189,12 @@ public sealed class UnhideService : IUnhideService
                 if ((attrs & AttributesToStrip) != 0)
                 {
                     var stem = Path.GetFileNameWithoutExtension(file);
-                    var hasShortcutSibling = isRoot &&
-                                             !file.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) &&
-                                             rootLnkStems.Contains(stem);
-                    if (hasShortcutSibling)
+                    string? lnkPath = null;
+                    var hasShortcutSibling = !file.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) &&
+                                             dirLnkMap.TryGetValue(stem, out lnkPath);
+                    if (hasShortcutSibling && lnkPath is not null)
                     {
-                        suspiciousShortcuts.Add(Path.Combine(normalizedRoot, $"{stem}.lnk"));
+                        suspiciousShortcuts.Add(lnkPath);
                     }
 
                     var proposed = ComputeProposedAttributes(attrs, isDirectory: false);
@@ -276,6 +276,13 @@ public sealed class UnhideService : IUnhideService
                 continue;
             }
 
+            if (HasReparsePointAncestor(normalizedRoot, fullPath))
+            {
+                skipped++;
+                errors.Add($"Skipped path with reparse point / symlink ancestor: '{item.RelativePath}'.");
+                continue;
+            }
+
             try
             {
                 var current = File.GetAttributes(fullPath);
@@ -313,7 +320,8 @@ public sealed class UnhideService : IUnhideService
                 var fullShortcut = Path.GetFullPath(shortcutPath);
                 if (!fullShortcut.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase) ||
                     !fullShortcut.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) ||
-                    IsInsideProtectedTopLevelDirectory(normalizedRoot, fullShortcut))
+                    IsInsideProtectedTopLevelDirectory(normalizedRoot, fullShortcut) ||
+                    HasReparsePointAncestor(normalizedRoot, fullShortcut))
                 {
                     skipped++;
                     continue;
@@ -380,5 +388,117 @@ public sealed class UnhideService : IUnhideService
         var firstSegmentEnd = relative.IndexOfAny([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]);
         var firstSegment = firstSegmentEnd < 0 ? relative : relative[..firstSegmentEnd];
         return ProtectedTopLevelDirectoryNames.Contains(firstSegment);
+    }
+
+    internal static bool HasReparsePointAncestor(string normalizedRoot, string fullPath)
+    {
+        try
+        {
+            var current = Path.GetDirectoryName(fullPath);
+            while (!string.IsNullOrEmpty(current))
+            {
+                var normalizedCurrent = current.EndsWith(Path.DirectorySeparatorChar)
+                    ? current
+                    : current + Path.DirectorySeparatorChar;
+                if (!normalizedCurrent.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(normalizedCurrent, normalizedRoot, StringComparison.OrdinalIgnoreCase))
+                {
+                    break;
+                }
+
+                var attrs = File.GetAttributes(current);
+                if ((attrs & FileAttributes.ReparsePoint) != 0)
+                {
+                    return true;
+                }
+
+                var parent = Path.GetDirectoryName(current);
+                if (string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+                {
+                    break;
+                }
+
+                current = parent;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static readonly string[] SuspiciousShortcutMarkers =
+    [
+        "cmd.exe",
+        "wscript.exe",
+        "cscript.exe",
+        "powershell",
+        "pwsh",
+        "rundll32",
+        "mshta",
+        "regsvr32",
+        ".vbs",
+        ".vbe",
+        ".jse",
+        ".wsf",
+        ".wsh",
+        ".scr",
+        ".pif",
+        ".bat",
+        "/c start",
+    ];
+
+    internal static bool IsSuspiciousShortcutFile(string lnkPath)
+    {
+        try
+        {
+            var info = new FileInfo(lnkPath);
+            if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                return false;
+            }
+
+            // Cap read to 64 KiB so malformed files cannot exhaust memory.
+            var toRead = (int)Math.Min(info.Length, 65536);
+            if (toRead < 4)
+            {
+                return true;
+            }
+
+            var bytes = new byte[toRead];
+            using (var fs = new FileStream(lnkPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                var read = fs.Read(bytes, 0, toRead);
+                if (read < 4)
+                {
+                    return true;
+                }
+
+                // If it isn't a valid Windows Shell Link header (0x4C 0x00 0x00 0x00), flag it as suspicious.
+                if (bytes[0] != 0x4C || bytes[1] != 0x00 || bytes[2] != 0x00 || bytes[3] != 0x00)
+                {
+                    return true;
+                }
+
+                var ascii = System.Text.Encoding.Latin1.GetString(bytes, 0, read);
+                var utf16 = System.Text.Encoding.Unicode.GetString(bytes, 0, read & ~1);
+                foreach (var marker in SuspiciousShortcutMarkers)
+                {
+                    if (ascii.Contains(marker, StringComparison.OrdinalIgnoreCase) ||
+                        utf16.Contains(marker, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 }

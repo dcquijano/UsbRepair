@@ -93,7 +93,7 @@ public sealed class RepairService
             expected: target,
             requireWritable: requireWritable,
             requireVolumeGuid: false,
-            requireDriveLetter: false,
+            requireDriveLetter: mode == RepairMode.DeepBadSectorRecovery,
             blockIfBitLockerLocked: true,
             ct).ConfigureAwait(false);
 
@@ -112,6 +112,12 @@ public sealed class RepairService
 
             if (mode == RepairMode.DeepBadSectorRecovery)
             {
+                if (live.DriveLetter is null)
+                {
+                    return OperationResult.Fail<RepairOutcome>(
+                        "Deep bad-sector recovery (chkdsk /r /x) requires an assigned drive letter.");
+                }
+
                 output.Report("[Data Safety] WARNING: Deep bad-sector recovery (chkdsk /r /x) writes to the disk. If the USB drive has I/O errors, create a raw sector image first.");
                 var selector = InputValidator.ValidateDriveLetter(live.DriveLetter);
                 commandSummary = $"chkdsk.exe {selector} /r /x";
@@ -189,10 +195,42 @@ public sealed class RepairService
             return OperationResult.Fail<DiskImageResult>($"Blocked by SafetyGuard: {safety.Summary}");
         }
 
+        var allVolumes = await _driveProvider.EnumerateAllDiskVolumesAsync(ct).ConfigureAwait(false);
+        var siblingVolumes = allVolumes
+            .Where(v => v.DiskNumber == live.DiskNumber &&
+                        string.Equals(v.DiskUniqueId, live.DiskUniqueId, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        var blockedLetters = new HashSet<char>();
+        var siblingGuids = new List<string>();
+        foreach (var v in siblingVolumes)
+        {
+            if (v.DriveLetter is { } ch)
+            {
+                blockedLetters.Add(ch);
+            }
+
+            if (InputValidator.IsValidVolumeGuid(v.VolumeGuid))
+            {
+                siblingGuids.Add(v.VolumeGuid!);
+            }
+        }
+
+        if (request.AdditionalBlockedDriveLetters is not null)
+        {
+            foreach (var ch in request.AdditionalBlockedDriveLetters)
+            {
+                blockedLetters.Add(ch);
+            }
+        }
+
         string validatedDest;
         try
         {
-            validatedDest = InputValidator.ValidateImageDestinationPath(request.DestinationImagePath, live.DriveLetter);
+            validatedDest = InputValidator.ValidateImageDestinationPath(
+                request.DestinationImagePath,
+                live.DriveLetter,
+                blockedLetters);
         }
         catch (ArgumentException ex)
         {
@@ -204,17 +242,35 @@ public sealed class RepairService
         try
         {
             var result = await _diskImager
-                .CreateImageAsync(live, request with { DestinationImagePath = validatedDest }, output, percentProgress, ct)
+                .CreateImageAsync(
+                    live,
+                    request with
+                    {
+                        DestinationImagePath = validatedDest,
+                        AdditionalBlockedDriveLetters = blockedLetters,
+                        AdditionalVolumeGuidsToLock = siblingGuids,
+                    },
+                    output,
+                    percentProgress,
+                    ct)
                 .ConfigureAwait(false);
+
+            var outcomeLabel = !result.Succeeded
+                ? "Incomplete"
+                : result.CompletedWithBadSectors
+                    ? "CompletedWithBadSectors"
+                    : "Succeeded";
 
             await WriteAuditAsync(
                 action: "CreateDiskImage",
                 volume: live,
                 commandSummary: $"RawImage {(request.ImageWholeDisk ? live.ToIdentity().PhysicalDrivePath : live.VolumeGuid)} -> {result.ImagePath}",
-                outcome: result.CompletedWithBadSectors ? "CompletedWithBadSectors" : "Succeeded",
+                outcome: outcomeLabel,
                 details: result.Summary).ConfigureAwait(false);
 
-            return OperationResult.Ok(result, result.Summary);
+            return result.Succeeded
+                ? OperationResult.Ok(result, result.Summary)
+                : OperationResult.Fail<DiskImageResult>(result.Summary, result);
         }
         catch (OperationCanceledException)
         {
@@ -493,10 +549,18 @@ public sealed class RepairService
             return OperationResult.Fail($"Blocked by SafetyGuard: {safety.Summary}");
         }
 
+        var allVolumes = await _driveProvider.EnumerateAllDiskVolumesAsync(ct).ConfigureAwait(false);
+        var siblingVolumes = allVolumes
+            .Where(v => v.DiskNumber == live.DiskNumber &&
+                        string.Equals(v.DiskUniqueId, live.DiskUniqueId, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
         var cmdSummary = $"SafeEject Disk={live.DiskNumber} ({live.DriveSelector ?? live.VolumeGuid})";
         try
         {
-            var result = await _deviceEjector.SafeEjectAsync(live, output, ct).ConfigureAwait(false);
+            var result = await _deviceEjector
+                .SafeEjectDiskAsync(live, siblingVolumes, output, ct)
+                .ConfigureAwait(false);
 
             await WriteAuditAsync(
                 action: "SafeEject",
@@ -637,7 +701,7 @@ public sealed class RepairService
             return OperationResult.Fail<StorageOperationResult>(confirmCheck.Summary);
         }
 
-        var fsSizeCheck = SafetyGuard.ValidateFileSystemForSize(live, request.FileSystem, allowOverride: false);
+        var fsSizeCheck = SafetyGuard.ValidateFileSystemForSize(live, request.FileSystem, request.AllowFat32Over32GbOverride);
         if (!fsSizeCheck.IsSafe)
         {
             output.Report($"[SafetyGuard] {fsSizeCheck.Summary}");
@@ -757,6 +821,12 @@ public sealed class RepairService
                     var spotRes = await _storageOperations
                         .RepairVolumeAsync(live, StorageRepairAction.SpotFix, output, ct)
                         .ConfigureAwait(false);
+                    if (!spotRes.IsUnsupported && spotRes.ReturnValue == 0 && spotRes.RepairStatus == VolumeRepairStatus.NeedOfflineScanAndFix)
+                    {
+                        output.Report("[Repair] SpotFix requested OfflineScanAndFix; escalating...");
+                        break;
+                    }
+
                     return (InterpretStorageRepair(spotRes), $"MSFT_Volume.Repair(Scan -> SpotFix) {live.VolumeGuid}");
 
                 case VolumeRepairStatus.NeedOfflineScanAndFix:
@@ -801,8 +871,9 @@ public sealed class RepairService
         var args = new List<string>(1 + flags.Count) { validatedDriveSelector };
         args.AddRange(flags);
 
-        output.Report($"[chkdsk] Running: chkdsk.exe {string.Join(' ', args)}");
-        var exitCode = await _processRunner.RunAsync("chkdsk.exe", args, output, ct).ConfigureAwait(false);
+        var chkdskPath = Path.Combine(Environment.SystemDirectory, "chkdsk.exe");
+        output.Report($"[chkdsk] Running: {chkdskPath} {string.Join(' ', args)}");
+        var exitCode = await _processRunner.RunAsync(chkdskPath, args, output, ct).ConfigureAwait(false);
 
         return InterpretChkdskExitCode(exitCode);
     }
