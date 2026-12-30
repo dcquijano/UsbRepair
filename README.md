@@ -77,10 +77,11 @@ UsbRepair.sln
 │       ├── Strings.wxl                  # Custom Welcome, License, Custom Setup, and Finish wizard descriptions
 │       ├── License.rtf                  # MIT license + data-safety notice shown in the installer wizard
 │       └── Assets/                      # Branded MSI wizard Banner.bmp (493x58) and Dialog.bmp (493x312)
-├── docs/                                # GitHub Pages landing & download website (HTML/CSS/JS)
+├── docs/                                # Website landing & download page (HTML/CSS/JS, served via vercel.json)
+├── vercel.json                          # Vercel static deployment config (outputDirectory: docs)
 ├── scripts/
 │   └── publish-and-sign.ps1             # Single-file publish + MSI build + optional SHA-256 signtool signing
-└── .github/workflows/                   # Windows CI, GitHub Release & GitHub Pages workflows
+└── .github/workflows/                   # Windows CI & GitHub Release workflows
 ```
 
 ---
