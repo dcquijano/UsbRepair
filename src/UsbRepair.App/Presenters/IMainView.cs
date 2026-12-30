@@ -44,6 +44,7 @@ public interface IMainView
     bool ConfirmResumeExistingImage(string imagePath);
     string? PromptExportReportPath();
     void OpenAuditLogViewer(string auditLogPath);
+    void OpenAntivirusScanner(RepairService repairService, IReadOnlyList<UsbVolumeInfo> volumes, UsbVolumeInfo? selectedVolume);
     bool ConfirmDeepBadSectorRecovery(UsbVolumeInfo volume);
     bool ConfirmImageBeforeRepairOffer(UsbVolumeInfo volume);
     UnhideConfirmResult ConfirmUnhidePlan(UnhidePreparation preparation);

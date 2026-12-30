@@ -264,6 +264,16 @@ public sealed class MainPresenter : IDisposable
         _view.OpenAuditLogViewer(_repairService.AuditLogPath);
     }
 
+    public void OnOpenAntivirusClicked()
+    {
+        if (_isBusy)
+        {
+            return;
+        }
+
+        _view.OpenAntivirusScanner(_repairService, _view.DisplayedVolumes, _view.SelectedVolume);
+    }
+
     public async Task OnScanClickedAsync(RepairMode mode = RepairMode.ScanAndFix)
     {
         var selected = RequireSelectedVolume();

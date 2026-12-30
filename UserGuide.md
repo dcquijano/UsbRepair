@@ -12,7 +12,7 @@
 
 1. **Read-Only Scan** — Checks the file system without writing any changes.
 2. **Create Disk Image...** — If a drive shows I/O errors, save a raw `.img` backup first (uses two-pass rescue recovery, logs unreadable LBAs to `.badsectors.log`, and writes a SHA-256 checksum).
-3. **Malware Scan / Unhide Files...** — Scans with Windows Defender first, flags shortcut-virus `.lnk` clones (with opt-in deletion), skips OS metadata folders (`System Volume Information`, `$RECYCLE.BIN`), and previews every change before applying.
+3. **USB Antivirus... / Unhide Files...** — Opens the dedicated built-in **USB Antivirus** scanner (checks `autorun.inf`, shortcut-virus `.lnk` clones, double extensions, disguised executables, suspicious scripts, EICAR & custom SHA-256 signatures, with optional Windows Defender cross-check and safe quarantine). Then use **Unhide Files...** to skip OS metadata folders (`System Volume Information`, `$RECYCLE.BIN`), flag shortcut clones, and preview every change before applying.
 4. **Scan & Fix** — Repairs file-system corruption via Windows Storage APIs (falling back to `chkdsk /f /x` when needed).
 5. **Clear Read-Only** — Removes software write protection and tells you if the flash memory has entered permanent hardware read-only mode.
 6. **Format Volume... / Wipe Disk...** — Last resort. Choose the file system (`exFAT` recommended for >32 GB drives), optional cluster size, and type the confirmation token (`E:` or `WIPE DISK N`).

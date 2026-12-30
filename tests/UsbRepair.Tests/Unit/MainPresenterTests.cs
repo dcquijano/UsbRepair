@@ -176,5 +176,9 @@ public sealed class MainPresenterTests
 
         presenter.OnOpenAuditLogClicked();
         Assert.Equal(_auditLogger.LogFilePath, _view.OpenedAuditLogPath);
+
+        presenter.OnOpenAntivirusClicked();
+        Assert.Equal(1, _view.OpenAntivirusCallCount);
+        Assert.Equal(usb, _view.LastAntivirusSelectedVolume);
     }
 }

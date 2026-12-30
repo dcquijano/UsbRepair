@@ -4,6 +4,45 @@ All notable changes to **USB Repair Tool** (developed by **Darius Q. Cumpio**) a
 
 The format follows [Semantic Versioning](https://semver.org/).
 
+## [1.4.2] - 2026-12-30
+
+### USB Repair Tool v1.4.2 — Built-In USB Antivirus, Dedicated Scanner Window, Website & Installer
+
+Feature release adding a standalone built-in USB antivirus engine with its own WinForms UI, safe quarantine, updated MSI installer metadata, and a GitHub Pages product & download website.
+
+#### Added
+- **Built-In USB Antivirus Engine (`UsbAntivirusScanner` / `AntivirusModels` / `IUsbAntivirusScanner`)**: Standalone threat scanner built into `UsbRepair.Core` that works even when Windows Defender (`MpCmdRun.exe`) is unavailable or disabled. Detects:
+  - Malicious or suspicious `autorun.inf` auto-launch directives on the USB root
+  - Shortcut-virus `.lnk` clones (reusing `UnhideService.IsSuspiciousShortcutFile` and detecting shortcuts shadowing hidden/system items)
+  - Double-extension disguises (e.g., `Invoice.pdf.exe`, `photo.jpg.vbs`)
+  - Hidden/system executables and scripts
+  - Disguised Windows PE executables (`MZ`/`PE\0\0` headers inside `.jpg`, `.pdf`, `.doc`, `.txt`, and archive/media extensions)
+  - Suspicious script worm and LOLBin heuristics (`.vbs`, `.js`, `.bat`, `.cmd`, `.ps1`, `.hta`, etc.)
+  - Standard EICAR verification files matched via SHA-256 hash (no raw EICAR string literal embedded in compiled binaries)
+  - Optional custom SHA-256 signatures loaded from `signatures.txt` beside the executable or under `%ProgramData%\UsbRepair\signatures.txt` (`<sha256>|<ThreatName>`)
+- **Dedicated USB Antivirus WinForms Window (`UsbAntivirusForm`)**: Opened via the **`USB Antivirus...`** button on the main window (even when 0 USB drives are connected). Includes:
+  - Target USB drive selector with **Refresh**, `Quick Scan` / `Full Deep Scan` modes, and optional Windows Defender cross-check checkbox
+  - **Start Scan** / **Stop Scan** with live progress bar and cancellation
+  - Color-coded verdict banner (`READY`, `SCANNING`, `CLEAN`, `SUSPICIOUS`, `THREATS DETECTED`)
+  - Checkable threat list with severity colors, full threat details tab, dark scan log tab, and `.txt` report export
+  - **Quarantine Selected** (moves files into `%ProgramData%\UsbRepair\Quarantine\<batch>\` with `.quarantined` extension and `manifest.json`) and confirmed **Delete Selected...**
+- **SafetyGuard & Audit Trail Integration (`RepairService`)**: Added `RunAntivirusScanAsync`, `QuarantineThreatsAsync`, and `DeleteThreatsAsync` with live hardware identity re-verification and `audit.jsonl` entries (`AntivirusScan`, `AntivirusQuarantine`, `AntivirusDelete`).
+- **Project Website (`docs/`) & GitHub Pages Workflow (`.github/workflows/pages.yml`)**: Responsive static download and documentation site showcasing features, live app & antivirus previews, MSI installer details, SHA-256 verification commands, safety guarantees, changelog, and FAQ.
+
+#### Changed
+- Renamed main toolbar button from `Malware Scan` to **`USB Antivirus...`** to open the new dedicated scanner window.
+- Updated MSI installer descriptions (`Package.wxs`, `Strings.wxl`) and `UserGuide.md` / `README.md` to cover the built-in USB antivirus scanner and website.
+
+#### Tests
+- Added `UsbAntivirusScannerTests` and presenter checks covering detections, custom SHA-256 signatures, EICAR hash matching, quarantine/delete root-boundary guards, Defender verdict elevation, and `UsbAntivirusForm` layout initialization (**98 passing unit tests**).
+
+#### Downloads
+- **`UsbRepair-1.4.2-win-x64.msi`** — Windows 10/11 (64-bit) MSI installer.
+- **`UsbRepair.exe`** — Portable self-contained single-file 64-bit Windows executable.
+- **`SHA256SUMS.txt`** — SHA-256 checksums for verifying download integrity.
+
+**Developed by Darius Q. Cumpio**
+
 ## [1.4.1] - 2026-12-21
 
 ### USB Repair Tool v1.4.1 — Safe Eject, Repair Fallback & High-DPI Button Clipping Fix

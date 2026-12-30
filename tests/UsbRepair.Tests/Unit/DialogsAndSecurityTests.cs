@@ -6,6 +6,7 @@ using UsbRepair.Tests.Fakes;
 
 namespace UsbRepair.Tests.Unit;
 
+[Collection("WinForms")]
 public sealed class DialogsAndSecurityTests
 {
     [Fact]

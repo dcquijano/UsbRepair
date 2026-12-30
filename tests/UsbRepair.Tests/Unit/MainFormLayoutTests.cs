@@ -5,6 +5,10 @@ using UsbRepair.Tests.Fakes;
 
 namespace UsbRepair.Tests.Unit;
 
+[CollectionDefinition("WinForms", DisableParallelization = true)]
+public sealed class WinFormsStaTestGroup;
+
+[Collection("WinForms")]
 public sealed class MainFormLayoutTests
 {
     [Fact]
@@ -29,7 +33,7 @@ public sealed class MainFormLayoutTests
             foreach (var size in new[] { new System.Drawing.Size(1080, 740), new System.Drawing.Size(920, 640) })
             {
                 form.ClientSize = size;
-                form.PerformLayout();
+                PerformLayoutRecursive(form);
 
                 AssertControlInsideForm(form, FindControlByText<Button>(form, "Check Updates")!, size);
                 AssertControlInsideForm(form, FindControlByText<Button>(form, "Refresh Drives")!, size);
@@ -44,6 +48,16 @@ public sealed class MainFormLayoutTests
                 AssertControlInsideForm(form, descLabel, size);
             }
         });
+    }
+
+    private static void PerformLayoutRecursive(Control control)
+    {
+        control.PerformLayout();
+        foreach (Control child in control.Controls)
+        {
+            PerformLayoutRecursive(child);
+        }
+        control.PerformLayout();
     }
 
     private static void AssertControlInsideForm(Form form, Control control, System.Drawing.Size clientSize)

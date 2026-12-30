@@ -24,6 +24,7 @@ public sealed class RepairService
     private readonly IUnhideService _unhideService;
     private readonly IDiskImager _diskImager;
     private readonly IDeviceEjector _deviceEjector;
+    private readonly IUsbAntivirusScanner _antivirusScanner;
     private readonly SafetyGuard _safetyGuard;
     private readonly IAuditLogger _auditLogger;
     private readonly TimeProvider _timeProvider;
@@ -38,7 +39,8 @@ public sealed class RepairService
         SafetyGuard safetyGuard,
         IAuditLogger auditLogger,
         TimeProvider? timeProvider = null,
-        IDeviceEjector? deviceEjector = null)
+        IDeviceEjector? deviceEjector = null,
+        IUsbAntivirusScanner? antivirusScanner = null)
     {
         ArgumentNullException.ThrowIfNull(driveProvider);
         ArgumentNullException.ThrowIfNull(storageOperations);
@@ -56,12 +58,15 @@ public sealed class RepairService
         _unhideService = unhideService;
         _diskImager = diskImager;
         _deviceEjector = deviceEjector ?? new Win32DeviceEjector();
+        _antivirusScanner = antivirusScanner ?? new UsbAntivirusScanner();
         _safetyGuard = safetyGuard;
         _auditLogger = auditLogger;
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public string AuditLogPath => _auditLogger.LogFilePath;
+
+    public string QuarantineRootDirectory => _antivirusScanner.QuarantineRootDirectory;
 
     /// <summary>
     /// Lists all attached drives that pass <see cref="SafetyGuard.EvaluateEligibility"/>.
@@ -333,6 +338,202 @@ public sealed class RepairService
             await WriteAuditAsync("MalwareScan", live, "MpCmdRun.exe", "Cancelled", "Cancelled by user.")
                 .ConfigureAwait(false);
             return OperationResult.WasCancelled<MalwareScanResult>();
+        }
+    }
+
+    /// <summary>
+    /// Runs the built-in standalone USB antivirus scanner on the verified USB volume,
+    /// optionally cross-checking with Windows Defender (<c>MpCmdRun.exe</c>).
+    /// </summary>
+    public async Task<OperationResult<AntivirusScanReport>> RunAntivirusScanAsync(
+        DriveIdentity target,
+        AntivirusScanMode mode,
+        bool includeDefenderScan,
+        IProgress<AntivirusScanProgress>? progress,
+        IProgress<string> output,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(output);
+
+        var (live, safety) = await ReverifyTargetAsync(
+            actionName: "AntivirusScan",
+            expected: target,
+            requireWritable: false,
+            requireVolumeGuid: false,
+            requireDriveLetter: true,
+            blockIfBitLockerLocked: true,
+            ct).ConfigureAwait(false);
+
+        if (!safety.IsSafe || live is null)
+        {
+            output.Report($"[SafetyGuard] Blocked antivirus scan: {safety.Summary}");
+            return OperationResult.Fail<AntivirusScanReport>($"Blocked by SafetyGuard: {safety.Summary}");
+        }
+
+        try
+        {
+            var report = await _antivirusScanner
+                .ScanVolumeAsync(live, mode, progress, output, ct)
+                .ConfigureAwait(false);
+
+            MalwareScanResult? defenderResult = null;
+            if (includeDefenderScan)
+            {
+                defenderResult = await _malwareScanner
+                    .ScanVolumeAsync(live, output, ct)
+                    .ConfigureAwait(false);
+
+                var verdict = report.Verdict;
+                var summary = report.Summary;
+                if (defenderResult.Status is MalwareScanStatus.ThreatsDetected or MalwareScanStatus.ThreatsDetectedAndRemediated)
+                {
+                    verdict = AntivirusVerdict.ThreatsDetected;
+                    summary = $"{summary} | Windows Defender: {defenderResult.Summary}";
+                }
+                else
+                {
+                    summary = $"{summary} | Windows Defender: {defenderResult.Status}";
+                }
+
+                report = report with
+                {
+                    Verdict = verdict,
+                    DefenderResult = defenderResult,
+                    Summary = summary,
+                };
+            }
+
+            var root = InputValidator.ValidateDriveRoot(live.DriveLetter);
+            await WriteAuditAsync(
+                action: "AntivirusScan",
+                volume: live,
+                commandSummary: $"BuiltInAntivirus({mode}, Defender={includeDefenderScan}) {root}",
+                outcome: report.Verdict.ToString(),
+                details: report.Summary).ConfigureAwait(false);
+
+            return OperationResult.Ok(report, report.Summary);
+        }
+        catch (OperationCanceledException)
+        {
+            await WriteAuditAsync("AntivirusScan", live, $"BuiltInAntivirus({mode})", "Cancelled", "Cancelled by user.")
+                .ConfigureAwait(false);
+            return OperationResult.WasCancelled<AntivirusScanReport>();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
+        {
+            output.Report($"[Antivirus] Scan failed: {ex.Message}");
+            await WriteAuditAsync("AntivirusScan", live, $"BuiltInAntivirus({mode})", "Failed", ex.Message)
+                .ConfigureAwait(false);
+            return OperationResult.Fail<AntivirusScanReport>($"Antivirus scan failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Moves selected antivirus findings from the verified USB volume into isolated quarantine
+    /// with a <c>.quarantined</c> extension and manifest JSON, logging the action to <c>audit.jsonl</c>.
+    /// </summary>
+    public async Task<OperationResult<AntivirusRemediationResult>> QuarantineThreatsAsync(
+        DriveIdentity target,
+        IReadOnlyList<AntivirusThreatFinding> findings,
+        IProgress<string> output,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(findings);
+        ArgumentNullException.ThrowIfNull(output);
+
+        var (live, safety) = await ReverifyTargetAsync(
+            actionName: "AntivirusQuarantine",
+            expected: target,
+            requireWritable: true,
+            requireVolumeGuid: false,
+            requireDriveLetter: true,
+            blockIfBitLockerLocked: true,
+            ct).ConfigureAwait(false);
+
+        if (!safety.IsSafe || live is null)
+        {
+            output.Report($"[SafetyGuard] Blocked threat quarantine: {safety.Summary}");
+            return OperationResult.Fail<AntivirusRemediationResult>($"Blocked by SafetyGuard: {safety.Summary}");
+        }
+
+        try
+        {
+            var result = await _antivirusScanner
+                .QuarantineFindingsAsync(live, findings, output, ct)
+                .ConfigureAwait(false);
+
+            await WriteAuditAsync(
+                action: "AntivirusQuarantine",
+                volume: live,
+                commandSummary: $"Quarantine {findings.Count} threat item(s) -> {result.QuarantineDirectory ?? "(none)"}",
+                outcome: result.FailedCount == 0 ? "Succeeded" : "CompletedWithErrors",
+                details: result.Summary).ConfigureAwait(false);
+
+            return result.FailedCount == 0
+                ? OperationResult.Ok(result, result.Summary)
+                : OperationResult.Fail(result.Summary, result);
+        }
+        catch (OperationCanceledException)
+        {
+            await WriteAuditAsync("AntivirusQuarantine", live, $"Quarantine {findings.Count} item(s)", "Cancelled", "Cancelled by user.")
+                .ConfigureAwait(false);
+            return OperationResult.WasCancelled<AntivirusRemediationResult>();
+        }
+    }
+
+    /// <summary>
+    /// Permanently deletes selected antivirus findings from the verified USB volume,
+    /// enforcing root-boundary, protected-folder, and reparse-point safety checks.
+    /// </summary>
+    public async Task<OperationResult<AntivirusRemediationResult>> DeleteThreatsAsync(
+        DriveIdentity target,
+        IReadOnlyList<AntivirusThreatFinding> findings,
+        IProgress<string> output,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(findings);
+        ArgumentNullException.ThrowIfNull(output);
+
+        var (live, safety) = await ReverifyTargetAsync(
+            actionName: "AntivirusDelete",
+            expected: target,
+            requireWritable: true,
+            requireVolumeGuid: false,
+            requireDriveLetter: true,
+            blockIfBitLockerLocked: true,
+            ct).ConfigureAwait(false);
+
+        if (!safety.IsSafe || live is null)
+        {
+            output.Report($"[SafetyGuard] Blocked threat deletion: {safety.Summary}");
+            return OperationResult.Fail<AntivirusRemediationResult>($"Blocked by SafetyGuard: {safety.Summary}");
+        }
+
+        try
+        {
+            var result = await _antivirusScanner
+                .DeleteFindingsAsync(live, findings, output, ct)
+                .ConfigureAwait(false);
+
+            await WriteAuditAsync(
+                action: "AntivirusDelete",
+                volume: live,
+                commandSummary: $"Delete {findings.Count} threat item(s)",
+                outcome: result.FailedCount == 0 ? "Succeeded" : "CompletedWithErrors",
+                details: result.Summary).ConfigureAwait(false);
+
+            return result.FailedCount == 0
+                ? OperationResult.Ok(result, result.Summary)
+                : OperationResult.Fail(result.Summary, result);
+        }
+        catch (OperationCanceledException)
+        {
+            await WriteAuditAsync("AntivirusDelete", live, $"Delete {findings.Count} item(s)", "Cancelled", "Cancelled by user.")
+                .ConfigureAwait(false);
+            return OperationResult.WasCancelled<AntivirusRemediationResult>();
         }
     }
 

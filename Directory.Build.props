@@ -6,14 +6,14 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <AnalysisLevel>latest-recommended</AnalysisLevel>
     <Deterministic>true</Deterministic>
-    <Version>1.4.1</Version>
-    <AssemblyVersion>1.4.1.0</AssemblyVersion>
-    <FileVersion>1.4.1.0</FileVersion>
+    <Version>1.4.2</Version>
+    <AssemblyVersion>1.4.2.0</AssemblyVersion>
+    <FileVersion>1.4.2.0</FileVersion>
     <Product>USB Repair Tool</Product>
     <Authors>Darius Q. Cumpio</Authors>
     <Company>Darius Q. Cumpio</Company>
     <Copyright>Copyright (c) 2026 Darius Q. Cumpio</Copyright>
     <RepositoryUrl>https://github.com/dcquijano/UsbRepair</RepositoryUrl>
-    <Description>Safe USB drive diagnostics, imaging, malware pre-scan, unhide, repair, and formatting utility. Developed by Darius Q. Cumpio.</Description>
+    <Description>Safe USB drive diagnostics, imaging, built-in USB antivirus, malware pre-scan, unhide, repair, and formatting utility. Developed by Darius Q. Cumpio.</Description>
   </PropertyGroup>
 </Project>

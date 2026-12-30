@@ -24,8 +24,8 @@
            Compressed="yes">
 
     <!-- MSI Summary Information Stream shown in File Explorer Details / Properties -->
-    <SummaryInformation Description="USB Repair Tool Installer (x64) — Safe USB Diagnostics, Imaging &amp; Recovery"
-                        Comments="Installs USB Repair Tool (developed by Darius Q. Cumpio), a Windows Storage API utility for USB flash drives and external SSDs/HDDs with sector-by-sector imaging, Defender malware pre-scan, scoped unhide preview, repair, and high-friction formatting."
+    <SummaryInformation Description="USB Repair Tool Installer (x64) — Safe USB Diagnostics, Antivirus, Imaging &amp; Recovery"
+                        Comments="Installs USB Repair Tool (developed by Darius Q. Cumpio), a Windows Storage API utility for USB flash drives and external SSDs/HDDs with built-in USB antivirus, sector-by-sector imaging, Defender malware cross-check, scoped unhide preview, repair, and high-friction formatting."
                         Manufacturer="Darius Q. Cumpio" />
 
     <!-- Prevent downgrades if a newer version is already present -->
@@ -73,7 +73,7 @@
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="ARPNOREPAIR" Value="1" />
     <Property Id="ARPCOMMENTS"
-              Value="Developed by Darius Q. Cumpio. Safe USB drive diagnostics, sector-by-sector rescue imaging, Defender malware pre-scan, scoped file unhide with preview, Windows Storage API repair, and high-friction formatting." />
+              Value="Developed by Darius Q. Cumpio. Safe USB drive diagnostics, built-in USB antivirus with quarantine, sector-by-sector rescue imaging, Defender cross-check, scoped file unhide with preview, Windows Storage API repair, and high-friction formatting." />
     <SetProperty Id="ARPREADME" Value="[INSTALLFOLDER]UserGuide.md" After="CostFinalize" Sequence="execute" />
     <SetProperty Id="UPDATES_DIR" Value="[CommonAppDataFolder]UsbRepair\Updates" After="CostFinalize" Sequence="execute" />
 

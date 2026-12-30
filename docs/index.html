@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>USB Repair Tool v1.4.2 — Diagnostics, Built-In USB Antivirus &amp; Recovery</title>
+  <meta name="description" content="Diagnose, scan for USB viruses, rescue failing drives, unhide files, repair corruption, and safely format USB flash drives and external SSDs/HDDs on Windows 10/11.">
+  <meta name="author" content="Darius Q. Cumpio">
+  <meta property="og:title" content="USB Repair Tool v1.4.2 — Safe USB Diagnostics &amp; Built-In Antivirus">
+  <meta property="og:description" content="Windows Storage API diagnostics, two-pass rescue imaging, built-in USB antivirus with quarantine, scoped file unhide, and MSI installer.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://dcquijano.github.io/UsbRepair/">
+  <link rel="icon" href="favicon.ico" sizes="any">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="#top">
+        <span class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="6" y="7" width="12" height="14" rx="2"/>
+            <path d="M9 7V3h6v4"/>
+            <path d="M10.5 13l1.5 1.5 2.5-3"/>
+          </svg>
+        </span>
+        <span class="brand-text">USB Repair Tool</span>
+        <span class="brand-version" data-release-version-badge>v1.4.2</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary navigation" id="primary-nav">
+        <a href="#antivirus">Antivirus</a>
+        <a href="#features">Features</a>
+        <a href="#installer">Installer</a>
+        <a href="#safety">Safety</a>
+        <a href="#changelog">Changelog</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle light and dark theme" title="Toggle theme">
+          <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+        </button>
+        <a class="btn btn-sm btn-ghost nav-github" href="https://github.com/dcquijano/UsbRepair" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a class="btn btn-sm btn-primary" href="#installer">Download</a>
+        <button class="icon-btn mobile-menu-btn" id="mobile-menu-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="primary-nav">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M3 6h18M3 12h18M3 18h18"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <section class="hero" id="top">
+      <div class="hero-glow" aria-hidden="true"></div>
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="hero-badge">
+            <span class="pulse-dot" aria-hidden="true"></span>
+            <span data-release-headline-badge>NEW in v1.4.2 · Built-In USB Antivirus &amp; Quarantine</span>
+          </div>
+
+          <h1>Diagnose, Scan &amp; Repair USB Drives <span class="text-gradient">Safely.</span></h1>
+
+          <p class="hero-lead">
+            A Windows 10/11 utility built on .NET 10 and Windows Storage APIs for rescuing failing flash drives,
+            scanning for USB viruses with its own built-in antivirus engine, unhiding shortcut-virus files, and formatting
+            safely — while strictly blocking boot, system, and internal disks.
+          </p>
+
+          <div class="hero-cta-row">
+            <a class="btn btn-lg btn-primary" data-download-msi href="https://github.com/dcquijano/UsbRepair/releases/download/v1.4.2/UsbRepair-1.4.2-win-x64.msi">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="7 10 12 15 17 10"/>
+                <line x1="12" y1="15" x2="12" y2="3"/>
+              </svg>
+              <span>Download Installer (.msi)</span>
+            </a>
+
+            <a class="btn btn-lg btn-secondary" data-download-exe href="https://github.com/dcquijano/UsbRepair/releases/download/v1.4.2/UsbRepair.exe">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2"/>
+                <path d="M7 9h10M7 13h6"/>
+              </svg>
+              <span>Portable .exe</span>
+            </a>
+          </div>
+
+          <div class="hero-meta">
+            <span>Windows 10 / 11 (64-bit)</span>
+            <span class="dot" aria-hidden="true">•</span>
+            <span>Self-contained .NET 10</span>
+            <span class="dot" aria-hidden="true">•</span>
+            <a data-download-sums href="https://github.com/dcquijano/UsbRepair/releases/download/v1.4.2/SHA256SUMS.txt">SHA-256 Verified</a>
+            <span class="dot" aria-hidden="true">•</span>
+            <span id="release-status" class="release-status">Latest: v1.4.2</span>
+          </div>
+        </div>
+
+        <div class="hero-preview">
+          <div class="preview-tabs" role="tablist" aria-label="Application preview">
+            <button class="preview-tab active" type="button" role="tab" aria-selected="true" aria-controls="panel-antivirus" id="tab-antivirus" data-tab="antivirus">
+              USB Antivirus (New)
+            </button>
+            <button class="preview-tab" type="button" role="tab" aria-selected="false" aria-controls="panel-main" id="tab-main" data-tab="main">
+              Main Diagnostics UI
+            </button>
+          </div>
+
+          <!-- Antivirus Mockup -->
+          <div class="win-frame" role="tabpanel" id="panel-antivirus" aria-labelledby="tab-antivirus">
+            <div class="win-titlebar">
+              <span class="win-title">USB Antivirus — Built-In Threat Scanner</span>
+              <span class="win-controls" aria-hidden="true"><span>—</span><span>□</span><span>×</span></span>
+            </div>
+            <div class="win-body">
+              <div class="mock-toolbar">
+                <div class="mock-select">E:\ — Disk 2 — SanDisk Ultra (64 GB, exFAT)</div>
+                <span class="mock-pill mock-pill-blue">Start Scan</span>
+              </div>
+              <div class="mock-verdict mock-verdict-red">
+                <strong>THREATS DETECTED — 3 flagged item(s) found!</strong>
+                <span>Built-in engine + Windows Defender cross-check completed in 1.4s</span>
+              </div>
+              <div class="mock-table">
+                <div class="mock-row mock-head">
+                  <span>Severity</span><span>Category</span><span>File</span><span>Threat Name</span>
+                </div>
+                <div class="mock-row sev-crit">
+                  <span>Critical</span><span>Autorun</span><span>autorun.inf</span><span>Worm.AutorunInf</span>
+                </div>
+                <div class="mock-row sev-crit">
+                  <span>Critical</span><span>ShortcutVirus</span><span>Photos.lnk</span><span>Worm.ShortcutVirus.LNK</span>
+                </div>
+                <div class="mock-row sev-high">
+                  <span>High</span><span>DoubleExt</span><span>Report.pdf.exe</span><span>Suspicious.DoubleExt</span>
+                </div>
+              </div>
+              <div class="mock-console">
+                <div>[09:04:12] [Antivirus] Starting Quick built-in scan on E:\...</div>
+                <div>[09:04:13] [Antivirus] Flagged autorun.inf (auto-launch executable)</div>
+                <div>[09:04:13] [Antivirus] Flagged Photos.lnk (shadows hidden folder)</div>
+                <div>[09:04:14] [Quarantine] Ready — click Quarantine Selected to isolate.</div>
+              </div>
+              <div class="mock-footer-actions">
+                <span class="mock-btn">Quarantine Selected</span>
+                <span class="mock-btn mock-btn-danger">Delete Selected...</span>
+                <span class="mock-btn">Export Report...</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- MainForm Mockup -->
+          <div class="win-frame hidden" role="tabpanel" id="panel-main" aria-labelledby="tab-main">
+            <div class="win-titlebar">
+              <span class="win-title">USB Repair Tool v1.4.2 — Storage API Diagnostics &amp; Recovery</span>
+              <span class="win-controls" aria-hidden="true"><span>—</span><span>□</span><span>×</span></span>
+            </div>
+            <div class="win-body">
+              <div class="mock-toolbar">
+                <span class="mock-elevated">Elevated: Administrator</span>
+                <span class="mock-btn">Check Updates</span>
+                <span class="mock-btn">Refresh Drives</span>
+              </div>
+              <div class="mock-table">
+                <div class="mock-row mock-head">
+                  <span>Drive</span><span>Model</span><span>Size</span><span>FS</span>
+                </div>
+                <div class="mock-row mock-selected">
+                  <span>E:</span><span>SanDisk Ultra USB 3.0</span><span>57.6 GB</span><span>exFAT</span>
+                </div>
+                <div class="mock-row">
+                  <span>F:</span><span>Kingston DataTraveler</span><span>29.3 GB</span><span>FAT32</span>
+                </div>
+              </div>
+              <div class="mock-action-chips">
+                <span>Scan &amp; Fix</span>
+                <span>Read-Only Scan</span>
+                <span>Deep Scan (/r)</span>
+                <span>Create Disk Image...</span>
+                <span class="chip-accent">USB Antivirus...</span>
+                <span>Unhide Files...</span>
+                <span>Clear Read-Only</span>
+                <span>Safe Eject</span>
+                <span class="chip-danger">Format Volume...</span>
+                <span class="chip-danger">Wipe Disk...</span>
+              </div>
+              <div class="mock-console">
+                <div>[09:01:10] [Discovery] Found 2 safe USB volume(s).</div>
+                <div>[09:01:14] [SafetyGuard] Boot/system/internal disks excluded.</div>
+                <div>[09:01:28] [Repair] MSFT_Volume.Repair (Scan) completed: NoErrorsFound.</div>
+                <div>[09:01:30] [Audit] Recorded to C:\ProgramData\UsbRepair\audit.jsonl</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="antivirus">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">New in v1.4.2</span>
+          <h2>Built-In USB Antivirus Engine</h2>
+          <p>Runs directly inside USB Repair Tool — no external antivirus required — with optional Windows Defender cross-checking, safe quarantine, and audit logging.</p>
+        </div>
+
+        <div class="grid-4">
+          <article class="card">
+            <div class="card-icon icon-red" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg>
+            </div>
+            <h3>autorun.inf Worms</h3>
+            <p>Parses root <code>autorun.inf</code> files for auto-launch directives pointing to executables, scripts, or hidden payloads.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon icon-amber" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+            </div>
+            <h3>Shortcut-Virus .lnk</h3>
+            <p>Flags suspicious Shell Link headers, script hosts (<code>cmd</code>, <code>wscript</code>, <code>powershell</code>), and clones shadowing hidden folders.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon icon-purple" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M9 15l6-6"/></svg>
+            </div>
+            <h3>Double Extensions</h3>
+            <p>Catches disguised payloads like <code>Invoice.pdf.exe</code>, <code>photo.jpg.vbs</code>, and <code>notes.txt.hta</code>.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon icon-cyan" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+            </div>
+            <h3>Disguised PE Headers</h3>
+            <p>Inspects images, PDFs, Office docs, archives, and text files for hidden Windows <code>MZ/PE</code> executable headers.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon icon-blue" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+            </div>
+            <h3>Hidden Executables</h3>
+            <p>Flags <code>.exe</code>, <code>.dll</code>, <code>.scr</code>, <code>.bat</code>, <code>.vbs</code>, and <code>.ps1</code> files marked with Hidden or System attributes.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon icon-amber" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            </div>
+            <h3>Script Heuristics</h3>
+            <p>Detects worm spread loops, <code>CreateShortcut</code>, <code>attrib +h +s</code>, encoded PowerShell, LOLBins, and Run-key persistence.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon icon-emerald" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+            </div>
+            <h3>EICAR &amp; Custom SHA-256</h3>
+            <p>Matches EICAR test files by SHA-256 hash and supports technician hash lists via <code>signatures.txt</code>.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon icon-purple" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+            </div>
+            <h3>Safe Quarantine &amp; Defender</h3>
+            <p>Isolates threats as <code>.quarantined</code> with <code>manifest.json</code>, and optionally cross-checks with Windows Defender CLI.</p>
+          </article>
+        </div>
+
+        <p class="honest-note">
+          <strong>Note:</strong> The built-in scanner focuses on USB threat vectors, heuristics, PE disguises, and SHA-256 hash matching.
+          Keep the Windows Defender cross-check enabled when available for full signature-based antivirus protection.
+        </p>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="features">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Complete Toolkit</span>
+          <h2>Everything You Need for USB Diagnostics &amp; Recovery</h2>
+          <p>Designed for technicians and everyday Windows users who need reliable repairs without risking internal drives.</p>
+        </div>
+
+        <div class="grid-3">
+          <article class="card">
+            <h3>Two-Pass Rescue Imaging</h3>
+            <p>Save a sector-by-sector raw <code>.img</code> backup before risky repairs. Fast pass 1 skips bad blocks, pass 2 retries with backoff, writes an LBA bad-sector log, supports resume, and records SHA-256.</p>
+          </article>
+
+          <article class="card">
+            <h3>Storage API Repair + chkdsk</h3>
+            <p>Runs <code>Read-Only Scan</code> first, then escalates <code>Scan → SpotFix → OfflineScanAndFix</code> with automatic <code>chkdsk /f /x</code> fallback on FAT32/exFAT and strict exit-code handling.</p>
+          </article>
+
+          <article class="card">
+            <h3>Safe Unhide With Preview</h3>
+            <p>Restores files hidden by shortcut viruses while skipping <code>System Volume Information</code>, <code>$RECYCLE.BIN</code>, and symlinks. Preview every change and optionally delete flagged <code>.lnk</code> clones.</p>
+          </article>
+
+          <article class="card">
+            <h3>Clear Read-Only &amp; Safe Eject</h3>
+            <p>Clears software write protection and verifies live whether NAND flash is hardware-locked. Safe Eject flushes, locks, dismounts all sibling volumes, and handles unmounted 0 B drives via PnP eject.</p>
+          </article>
+
+          <article class="card">
+            <h3>High-Friction Format &amp; Wipe</h3>
+            <p>Format volumes or wipe whole USB disks with MBR/GPT, optional cluster size picker (4 KB–128 KB), &gt;32 GB exFAT guidance, and mandatory typed confirmation (<code>E:</code> or <code>WIPE DISK N</code>).</p>
+          </article>
+
+          <article class="card">
+            <h3>Audit Viewer &amp; Auto-Updater</h3>
+            <p>Inspect every modifying or blocked action in the searchable <code>audit.jsonl</code> viewer (auto-rotated at 10 MB), export <code>.txt</code> reports, and upgrade safely with SHA-256 verified GitHub Releases.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="installer">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Downloads &amp; Windows Installer</span>
+          <h2>Install or Run Portably on Windows 10 / 11</h2>
+          <p>Both artifacts are self-contained 64-bit .NET 10 builds — no separate runtime installation required.</p>
+        </div>
+
+        <div class="download-grid">
+          <article class="download-card download-featured">
+            <div class="download-tag">Recommended</div>
+            <h3>Windows MSI Installer</h3>
+            <p class="download-file"><code data-msi-filename>UsbRepair-1.4.2-win-x64.msi</code> <span class="file-size" data-msi-size></span></p>
+            <ul class="check-list">
+              <li>Built with WiX Toolset v5 SDK (embedded compressed CAB)</li>
+              <li>Installs to <code>C:\Program Files\UsbRepair\</code> with <code>UserGuide.md</code></li>
+              <li>Start Menu launch &amp; dedicated Uninstall shortcut</li>
+              <li>Optional Desktop shortcut in Custom Setup</li>
+              <li>Supports in-place upgrades via built-in <strong>Check Updates</strong></li>
+              <li>Enforces a one-time installation policy per computer</li>
+            </ul>
+            <a class="btn btn-primary btn-block" data-download-msi href="https://github.com/dcquijano/UsbRepair/releases/download/v1.4.2/UsbRepair-1.4.2-win-x64.msi">
+              Download MSI Installer
+            </a>
+          </article>
+
+          <article class="download-card">
+            <div class="download-tag tag-neutral">No Install</div>
+            <h3>Portable Single-File App</h3>
+            <p class="download-file"><code>UsbRepair.exe</code> <span class="file-size" data-exe-size></span></p>
+            <ul class="check-list">
+              <li>Self-contained single-file 64-bit WinForms executable</li>
+              <li>No installation or .NET runtime setup required</li>
+              <li>Ideal for IT technician recovery toolkits</li>
+              <li>Single-instance mutex prevents conflicting disk actions</li>
+              <li>Built-in SHA-256 verified self-update with rollback</li>
+              <li>Per-Monitor V2 high-DPI UI scaling</li>
+            </ul>
+            <a class="btn btn-secondary btn-block" data-download-exe href="https://github.com/dcquijano/UsbRepair/releases/download/v1.4.2/UsbRepair.exe">
+              Download Portable .exe
+            </a>
+          </article>
+
+          <article class="download-card">
+            <div class="download-tag tag-verify">Integrity</div>
+            <h3>Verify SHA-256 Checksum</h3>
+            <p class="download-file"><code>SHA256SUMS.txt</code></p>
+            <p class="card-small">Always confirm downloaded files match the release checksum before running an elevated utility.</p>
+            <div class="code-snippet">
+              <pre><code id="verify-cmd">Get-FileHash .\UsbRepair-1.4.2-win-x64.msi -Algorithm SHA256</code></pre>
+              <button class="copy-btn" type="button" data-copy-target="verify-cmd" aria-label="Copy PowerShell command">Copy</button>
+            </div>
+            <a class="btn btn-ghost btn-block" data-download-sums href="https://github.com/dcquijano/UsbRepair/releases/download/v1.4.2/SHA256SUMS.txt">
+              View SHA256SUMS.txt
+            </a>
+          </article>
+        </div>
+
+        <div class="callout">
+          <strong>Requirements &amp; SmartScreen Notice:</strong>
+          Requires 64-bit Windows 10 or Windows 11 with Administrator rights (UAC prompt at launch).
+          Community release builds may be unsigned and can trigger Windows SmartScreen ("More info → Run anyway"); verify the SHA-256 hash against <code>SHA256SUMS.txt</code> first, or build/sign from source with <code>scripts/publish-and-sign.ps1</code>.
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="safety">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Data-Safety Architecture</span>
+          <h2>Built to Never Touch the Wrong Drive</h2>
+          <p>Every action passes through strict hardware identity checks before touching a single byte on disk.</p>
+        </div>
+
+        <div class="safety-steps">
+          <div class="safety-step">
+            <span class="step-num">1</span>
+            <h3>USB-Only Enumeration</h3>
+            <p>Queries Windows Storage WMI for <code>BusType = USB</code>. Boot disks, system disks, internal NVMe/SATA/SCSI drives, and virtual disks are excluded immediately.</p>
+          </div>
+          <div class="safety-step">
+            <span class="step-num">2</span>
+            <h3>Live Identity Re-Verification</h3>
+            <p>Immediately before repairing, quarantining, formatting, or wiping, <code>SafetyGuard</code> re-queries disk serial, unique ID, disk #, and Volume GUID to catch shifted drive letters.</p>
+          </div>
+          <div class="safety-step">
+            <span class="step-num">3</span>
+            <h3>Append-Only Audit Trail</h3>
+            <p>Every modifying, cancelled, or blocked action is logged to <code>%ProgramData%\UsbRepair\audit.jsonl</code> with ACL hardening and automatic 10 MB rotation.</p>
+          </div>
+        </div>
+
+        <div class="workflow-bar">
+          <h3>Recommended Recovery Order</h3>
+          <ol class="workflow-list">
+            <li><span>Read-Only Scan</span></li>
+            <li><span>Create Disk Image</span></li>
+            <li><span>USB Antivirus</span></li>
+            <li><span>Unhide Files</span></li>
+            <li><span>Scan &amp; Fix</span></li>
+            <li><span>Safe Eject</span></li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="changelog">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Release History</span>
+          <h2>Recent Changes</h2>
+          <p>Track every improvement on <a href="https://github.com/dcquijano/UsbRepair/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">CHANGELOG.md</a> and <a href="https://github.com/dcquijano/UsbRepair/releases" target="_blank" rel="noopener noreferrer">GitHub Releases</a>.</p>
+        </div>
+
+        <div class="changelog-list">
+          <article class="changelog-item latest">
+            <div class="cl-meta">
+              <span class="cl-ver">v1.4.2</span>
+              <span class="cl-badge">Latest</span>
+              <span class="cl-date">2026-12-30</span>
+            </div>
+            <div class="cl-body">
+              <h3>Built-In USB Antivirus, Dedicated Scanner Window, Website &amp; Installer</h3>
+              <ul>
+                <li>Added standalone <code>UsbAntivirusScanner</code> engine (autorun.inf, shortcut-virus .lnk, double extensions, disguised PE headers, script heuristics, EICAR hash check, custom <code>signatures.txt</code>).</li>
+                <li>Added dedicated <code>UsbAntivirusForm</code> UI with drive switcher, Quick/Deep modes, optional Defender cross-check, quarantine (<code>.quarantined</code> + <code>manifest.json</code>), delete, and report export.</li>
+                <li>Added GitHub Pages download website (<code>docs/</code>) and updated MSI installer metadata.</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="changelog-item">
+            <div class="cl-meta">
+              <span class="cl-ver">v1.4.1</span>
+              <span class="cl-date">2026-12-21</span>
+            </div>
+            <div class="cl-body">
+              <h3>Safe Eject, Repair Fallback &amp; High-DPI Fix</h3>
+              <ul>
+                <li>Fixed Safe Eject <code>access</code> error on .NET 10 and added PnP eject fallback for unmounted/0 B USB drives.</li>
+                <li>Added automatic <code>chkdsk</code> fallback when <code>MSFT_Volume.Repair</code> returns <code>Unknown</code> / <code>ScanNotSupported</code>.</li>
+                <li>Fixed clipped button labels at 125%–200% Windows DPI scaling.</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="changelog-item">
+            <div class="cl-meta">
+              <span class="cl-ver">v1.4.0</span>
+              <span class="cl-date">2026-12-21</span>
+            </div>
+            <div class="cl-body">
+              <h3>Two-Pass Rescue Imaging, Cluster Size Picker &amp; Hardening</h3>
+              <ul>
+                <li>Added two-pass rescue imaging with post-image SHA-256 verification and cluster size picker (4 KB–128 KB).</li>
+                <li>Added audit log rotation (10 MB), ACL hardening, <code>UserGuide.md</code> in MSI, and Authenticode PE/MSI signer extraction.</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="changelog-item">
+            <div class="cl-meta">
+              <span class="cl-ver">v1.3.0</span>
+              <span class="cl-date">2026-12-21</span>
+            </div>
+            <div class="cl-body">
+              <h3>Data-Safety Hardening &amp; Updater Security</h3>
+              <ul>
+                <li>Disabled auto-redirects and pinned GitHub HTTPS hosts in <code>GitHubAppUpdater</code> with ACL-restricted staging.</li>
+                <li>Enforced incomplete-image detection, resume identity checks, multi-volume safe eject, and single-instance mutex.</li>
+              </ul>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="faq">
+      <div class="container container-narrow">
+        <div class="section-head">
+          <span class="eyebrow">FAQ</span>
+          <h2>Common Questions</h2>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item">
+            <summary>Why does USB Repair Tool require Administrator privileges?</summary>
+            <p>Windows requires elevated rights to query storage hardware properties, invoke <code>MSFT_Volume.Repair</code> and <code>chkdsk</code>, read raw sectors from <code>\\.\PhysicalDriveN</code>, lock/dismount volumes for Safe Eject, and format or wipe USB disks.</p>
+          </details>
+
+          <details class="faq-item">
+            <summary>Does the built-in USB Antivirus replace Windows Defender?</summary>
+            <p>No. It is designed specifically to catch common USB threats — worms, malicious <code>autorun.inf</code>, shortcut viruses, double extensions, disguised PE binaries, risky scripts, and custom SHA-256 hashes — even when Defender is disabled or offline. Leave the Windows Defender cross-check enabled whenever available for full signature coverage.</p>
+          </details>
+
+          <details class="faq-item">
+            <summary>How do I add custom SHA-256 threat signatures?</summary>
+            <p>Create a text file named <code>signatures.txt</code> either beside <code>UsbRepair.exe</code> or in <code>%ProgramData%\UsbRepair\signatures.txt</code> with one entry per line in the format <code>&lt;64-char-sha256&gt;|&lt;ThreatName&gt;</code>. Lines starting with <code>#</code> are treated as comments.</p>
+          </details>
+
+          <details class="faq-item">
+            <summary>Where are quarantined files and audit logs saved?</summary>
+            <p>Quarantined files are moved to <code>%ProgramData%\UsbRepair\Quarantine\&lt;timestamp&gt;\</code> with a <code>.quarantined</code> extension and <code>manifest.json</code>. Audit logs are saved to <code>%ProgramData%\UsbRepair\audit.jsonl</code> (falling back to <code>%LocalAppData%\UsbRepair\</code> if needed).</p>
+          </details>
+
+          <details class="faq-item">
+            <summary>Why does the MSI installer have a one-time installation notice?</summary>
+            <p>The MSI writes a permanent machine marker (<code>HKLM\SOFTWARE\UsbRepair\InstallConsumed</code>) and disables Modify/Repair. In-place upgrades through the built-in <strong>Check Updates</strong> feature are still allowed, and uninstalling via Start Menu or Installed Apps works normally. For repeatable portable runs, use <code>UsbRepair.exe</code>.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <strong>USB Repair Tool</strong>
+        <span>Developed by Darius Q. Cumpio · Windows 10/11 (x64) · .NET 10</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/dcquijano/UsbRepair" target="_blank" rel="noopener noreferrer">Repository</a>
+        <a href="https://github.com/dcquijano/UsbRepair/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/dcquijano/UsbRepair/blob/main/UserGuide.md" target="_blank" rel="noopener noreferrer">User Guide</a>
+        <a href="https://github.com/dcquijano/UsbRepair/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">Changelog</a>
+        <a href="https://github.com/dcquijano/UsbRepair/issues" target="_blank" rel="noopener noreferrer">Issues</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

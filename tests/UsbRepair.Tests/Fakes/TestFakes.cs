@@ -369,6 +369,8 @@ internal sealed class FakeMainView : IMainView
     public string LastStatus { get; private set; } = string.Empty;
     public string AuditPath { get; private set; } = string.Empty;
     public string? OpenedAuditLogPath { get; private set; }
+    public int OpenAntivirusCallCount { get; private set; }
+    public UsbVolumeInfo? LastAntivirusSelectedVolume { get; private set; }
     public List<string> Logs { get; } = [];
     public List<(string Kind, string Title, string Message)> Alerts { get; } = [];
 
@@ -409,6 +411,11 @@ internal sealed class FakeMainView : IMainView
     public bool ConfirmResumeExistingImage(string imagePath) => ConfirmResumeImageResponse;
     public string? PromptExportReportPath() => ExportReportPathResponse;
     public void OpenAuditLogViewer(string auditLogPath) => OpenedAuditLogPath = auditLogPath;
+    public void OpenAntivirusScanner(RepairService repairService, IReadOnlyList<UsbVolumeInfo> volumes, UsbVolumeInfo? selectedVolume)
+    {
+        OpenAntivirusCallCount++;
+        LastAntivirusSelectedVolume = selectedVolume;
+    }
     public bool ConfirmDeepBadSectorRecovery(UsbVolumeInfo volume) => ConfirmDeepScanResponse;
     public bool ConfirmImageBeforeRepairOffer(UsbVolumeInfo volume) => ConfirmImageOfferResponse;
     public UnhideConfirmResult ConfirmUnhidePlan(UnhidePreparation preparation) =>

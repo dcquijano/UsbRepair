@@ -16,7 +16,7 @@ A shippable Windows utility for diagnosing, rescuing, cleaning, repairing, and s
 | **Scan & Fix** | Repair (Recommended) | Diagnoses and repairs file-system errors with minimal disruption. | Escalates `MSFT_Volume.Repair`: `Scan` → `SpotFix` → `OfflineScanAndFix`, falling back to `chkdsk X: /f /x` (exit codes `0`/`1`/`2`/`3` interpreted strictly; stdin closed so interactive prompts never hang). |
 | **Deep Scan (`/r`)** | Intensive Write | Scans for bad sectors and attempts readable sector recovery (may take hours). | Prompts a data-safety warning recommending **Create Disk Image** first, then runs `chkdsk X: /r /x` with full process-tree kill on cancel. |
 | **Create Disk Image...** | Data Safety (Read-Only Source) | Creates a sector-by-sector raw image (`.img`) of a failing USB drive before running write-heavy repairs. | Reads `\\.\PhysicalDriveN` in aligned chunks; on I/O errors drops to single-sector rescue with retries, zero-fills unreadable blocks, logs exact bad LBAs to `.badsectors.log`, and checks free space first. |
-| **Malware Scan** | Security | Scans the USB drive for malware and shortcut viruses. | Invokes Windows Defender CLI (`MpCmdRun.exe -Scan -ScanType 3 -File X:\`) via `ProcessStartInfo.ArgumentList`. |
+| **USB Antivirus...** | Security (Built-In + Optional Defender) | Opens the dedicated **USB Antivirus** window to scan for viruses, worms, `autorun.inf`, shortcut-virus `.lnk` clones, double extensions, hidden/disguised PE binaries, suspicious scripts, EICAR, and custom SHA-256 signatures. | Built-in `UsbAntivirusScanner` works even without Windows Defender; supports `Quick`/`FullDeep` modes, optional `MpCmdRun.exe` cross-check, safe `.quarantined` isolation (`manifest.json`), confirmed delete, `SafetyGuard` re-verification, and `audit.jsonl` logging. |
 | **Unhide Files...** | Recovery + Preview | Restores user files/folders hidden by USB shortcut viruses without touching OS metadata. | Runs Defender pre-scan first, skips `System Volume Information`, `$RECYCLE.BIN`, other OS folders, and symlinks/reparse points, flags shadowing `.lnk` clones with an opt-in safe delete checkbox, and previews all changes before applying. |
 | **Clear Read-Only** | Recovery | Clears software write-protection and detects hardware read-only flash failure. | Invokes `MSFT_Disk.SetAttributes(IsReadOnly: false)` and re-verifies `IsReadOnly` live to distinguish software locks from dead/hardware write-locked NAND. |
 | **Safe Eject** | Hardware Safety | Flushes writes and safely prepares the USB drive for removal. | Uses Win32 `FSCTL_LOCK_VOLUME` → `FSCTL_DISMOUNT_VOLUME` → `IOCTL_STORAGE_EJECT_MEDIA` with `SafetyGuard` re-verification and audit logging. |
@@ -39,7 +39,7 @@ UsbRepair.sln
 │   │   │   ├── IProcessRunner.cs        # Safe ArgumentList runner with streaming IProgress<string> and tree-kill
 │   │   │   ├── IStorageOperations.cs    # Typed Storage CIM operations (Repair, Format, Clear/Initialize)
 │   │   │   └── ISafetyAndMediaServices.cs # IMalwareScanner, IUnhideService, IDiskImager, IAuditLogger
-│   │   ├── Models/                      # DiskBusType, DriveIdentity, UsbVolumeInfo, RepairOutcome, AuditLogEntry
+│   │   ├── Models/                      # DiskBusType, DriveIdentity, UsbVolumeInfo, AntivirusModels, RepairOutcome, AuditLogEntry
 │   │   ├── Safety/
 │   │   │   ├── SafetyGuard.cs           # Single source of truth for "is this safe to touch?" & identity verification
 │   │   │   └── SafetyGuardOptions.cs    # Production USB-only defaults + explicit test-only VHDX allowlist
@@ -50,6 +50,7 @@ UsbRepair.sln
 │   │       ├── WmiStorageOperations.cs  # Direct WMI/CIM InvokeMethod with async ManagementOperationObserver
 │   │       ├── ProcessRunner.cs         # ArgumentList, closed stdin, stdout/stderr streaming, process-tree kill
 │   │       ├── DefenderMalwareScanner.cs# Locates and invokes MpCmdRun.exe custom scan
+│   │       ├── UsbAntivirusScanner.cs   # Built-in standalone USB threat scanner, quarantine & delete engine
 │   │       ├── UnhideService.cs         # Scoped hidden/system attribute preview & apply + shortcut-virus detection
 │   │       ├── RawDiskImager.cs         # Sector-by-sector imaging with bad-sector zero-fill & LBA logging
 │   │       ├── JsonLinesAuditLogger.cs  # Thread-safe append-only JSONL audit log (%ProgramData%\UsbRepair\audit.jsonl)
@@ -65,6 +66,7 @@ UsbRepair.sln
 │           ├── MainForm.cs              # Passive UI with tooltips, contextual action hint bar, and live log
 │           ├── FormatConfirmDialog.cs   # High-friction format/wipe confirmation dialog (never AcceptButton)
 │           ├── UnhidePreviewDialog.cs   # Defender pre-scan banner, shortcut alerts, and attribute-change preview
+│           ├── UsbAntivirusForm.cs      # Dedicated built-in USB Antivirus scanner, quarantine & report UI
 │           └── UpdateAvailableDialog.cs # Release notes, version diff, and SHA-256 verified update confirmation
 ├── tests/
 │   └── UsbRepair.Tests/                 # xUnit unit tests (fakes) + elevated hardware-free VHDX integration test
@@ -75,9 +77,10 @@ UsbRepair.sln
 │       ├── Strings.wxl                  # Custom Welcome, License, Custom Setup, and Finish wizard descriptions
 │       ├── License.rtf                  # MIT license + data-safety notice shown in the installer wizard
 │       └── Assets/                      # Branded MSI wizard Banner.bmp (493x58) and Dialog.bmp (493x312)
+├── docs/                                # GitHub Pages landing & download website (HTML/CSS/JS)
 ├── scripts/
 │   └── publish-and-sign.ps1             # Single-file publish + MSI build + optional SHA-256 signtool signing
-└── .github/workflows/ci.yml             # Windows CI: build, unit tests, elevated VHDX test, single-file & MSI artifacts
+└── .github/workflows/                   # Windows CI, GitHub Release & GitHub Pages workflows
 ```
 
 ---
@@ -104,7 +107,7 @@ dotnet test UsbRepair.sln --filter "Category=Integration"
 
 ## Release Publish, MSI Installer & Code Signing
 
-The WiX v5 installer produces a standalone per-machine 64-bit MSI (`UsbRepair-1.4.1-win-x64.msi`) that:
+The WiX v5 installer produces a standalone per-machine 64-bit MSI (`UsbRepair-1.4.2-win-x64.msi`) that:
 - Installs `UsbRepair.exe`, `UserGuide.md`, and `README.md` to `C:\Program Files\UsbRepair\`.
 - Adds Start Menu shortcuts for **USB Repair Tool** and **Uninstall USB Repair Tool** (`msiexec.exe /x [ProductCode]`), plus a toggleable **Desktop Shortcut** feature in Custom Setup.
 - Enforces a **strict one-time installation restriction per PC**: writes a permanent machine marker (`HKLM\SOFTWARE\UsbRepair\InstallConsumed = 1`), disables Modify and Repair (`ARPNOMODIFY=1`, `ARPNOREPAIR=1`), allows in-place upgrades (`WIX_UPGRADE_DETECTED`) via the built-in **Check Updates** updater, and blocks fresh reinstalls after uninstalling (while keeping Uninstall fully functional via Start Menu or Windows Settings → Apps → Installed Apps).
@@ -120,8 +123,8 @@ dotnet build installer\UsbRepair.Installer\UsbRepair.Installer.wixproj -c Releas
 .\scripts\publish-and-sign.ps1 -CertThumbprint "<YOUR_CERT_SHA1>"
 
 # Publish a new versioned GitHub Release automatically via tag push (runs .github/workflows/release.yml)
-git tag -a v1.4.1 -m "USB Repair Tool v1.4.1"
-git push origin v1.4.1
+git tag -a v1.4.2 -m "USB Repair Tool v1.4.2"
+git push origin v1.4.2
 ```
 
 See [CHANGELOG.md](CHANGELOG.md) for version history and release notes.

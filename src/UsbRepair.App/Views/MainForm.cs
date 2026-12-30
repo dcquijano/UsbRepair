@@ -236,10 +236,14 @@ public sealed class MainForm : Form, IMainView
             "[Data Safety] Creates a sector-by-sector raw backup (.img) before risky repairs. Drops to single-sector rescue on I/O errors, zero-fills unreadable blocks, and writes an LBA bad-sector log.",
             async () => await InvokePresenterAsync(p => p.OnImageClickedAsync()).ConfigureAwait(true));
         _malwareScanButton = CreateActionButton(
-            "Malware Scan",
-            115,
-            "[Security] Runs Windows Defender custom scan (MpCmdRun.exe -Scan -ScanType 3) on the USB drive to detect and remediate shortcut viruses and USB malware.",
-            async () => await InvokePresenterAsync(p => p.OnMalwareScanClickedAsync()).ConfigureAwait(true));
+            "USB Antivirus...",
+            122,
+            "[Antivirus] Opens the dedicated built-in USB Antivirus window to detect autorun.inf worms, shortcut viruses, hidden/disguised executables, suspicious scripts, EICAR & SHA-256 signatures — with optional Windows Defender cross-check, quarantine, and report export.",
+            () =>
+            {
+                _presenter?.OnOpenAntivirusClicked();
+                return Task.CompletedTask;
+            });
         _unhideButton = CreateActionButton(
             "Unhide Files...",
             115,
@@ -683,6 +687,15 @@ public sealed class MainForm : Form, IMainView
     {
         using var viewer = new AuditLogViewerDialog(auditLogPath);
         viewer.ShowDialog(this);
+    }
+
+    public void OpenAntivirusScanner(
+        RepairService repairService,
+        IReadOnlyList<UsbVolumeInfo> volumes,
+        UsbVolumeInfo? selectedVolume)
+    {
+        using var scannerForm = new UsbAntivirusForm(repairService, volumes, selectedVolume);
+        scannerForm.ShowDialog(this);
     }
 
     public bool ConfirmDeepBadSectorRecovery(UsbVolumeInfo volume)
